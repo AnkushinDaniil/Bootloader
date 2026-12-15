@@ -23,18 +23,20 @@ contract DeploymentTest is AccountSetup {
 
     function testDeterministicDeploymentVectors() public view {
         // Independently computed with ethers for src/examples/vectors.json.
-        assertEq(address(issuer), 0x125542Ddcc3dA94Bf59D76cf1184A12F50616cFb);
-        assertEq(implementation, 0x34d25B27686C3df54F21585628462c59e18B82e2);
-        assertEq(module4337, 0xA43C8F82707fE7284ea8d504112ecda20A34Aeaf);
+        assertEq(address(issuer), 0xb686Fd851502b77C0fD1E5eF2722393b90b5893C);
+        assertEq(implementation, 0xa3F4Cc4A9e3aA2118f6fA2CAb6Ce16Dcedd52C1d);
+        assertEq(address(adapter4337), 0xF12D677F45f8D7A21d88A9d50d2864F59e7dCe46);
+        assertEq(address(adapterFrames), 0x25fA32Fc359625b4C26E2b07c311D1C2Ce952cc9);
+        assertEq(module4337, 0x4aE5F4Da53391415f0d7d0cc86774E603B39154b);
         assertEq(moduleFrames, 0x29475AAAe0bfEf6b05b26D48Cdafa63F03105F48);
         assertEq(address(claims), 0xA67c9E6074dCBa2064138E7F0fA954B5De0A1BFd);
-        assertEq(address(core), 0x7125Ba47975E096DD794582AD375598d95bF58E8);
+        assertEq(address(core), 0xD63E58775AA72d37609427b9BB0A84e44321F183);
         assertEq(address(ecdsaVerifier), 0x2d2ABc8a36110D6fF80C1574143A31350F831e73);
         assertEq(address(sphincsVerifier), 0xc926c2a8ca99dC037e3664e25018b3E6fe7c5A13);
-        assertEq(proxy, 0x15F278142BF725A5586ba218f7B2c0fD9e6230b8);
+        assertEq(proxy, 0xEB0315998326ef7a8Dfa2A9Daca65221c0c3e19a);
         Signer memory pq =
             Signer(sphincsVerifier, hex"111111111111111111111111111111111111111111111111111111111111111111111111");
-        assertEq(issuer.getAddress(pq), 0xcCDa5a90Caade400713105500A5Ae89acbe0C0d3);
+        assertEq(issuer.getAddress(pq), 0x2E1281baaa052885008262736ECB789aa6f536ff);
     }
 
     function testCreate2InputsAreExactlyProxyCoreAndInitialPair() public {

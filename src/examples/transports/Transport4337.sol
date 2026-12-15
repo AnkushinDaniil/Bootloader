@@ -58,12 +58,25 @@ contract Transport4337 is BatchTransport, IAccount {
 
     function _validate(PackedUserOperation calldata op, bytes32 hash) private returns (uint256) {
         bytes calldata sig = op.signature;
-        if (bytes4(sig) == UPDATE_VERSION) {
+        bool update = bytes4(sig) == UPDATE_VERSION;
+        bytes calldata execution = sig[:0];
+        bool authorized;
+        if (update) {
             if (sig.length < 8) return 1;
             uint256 end = 8 + uint256(uint32(bytes4(sig[4:8])));
             if (end > sig.length) return 1;
-            bytes calldata execution = sig[8:end];
-            if (!_valid(validationUpdateHash(hash, execution), sig[end:])) return 1;
+            execution = sig[8:end];
+            authorized = _valid(validationUpdateHash(hash, execution), sig[end:]);
+        } else {
+            authorized = _valid(executionHash(hash), sig);
+        }
+
+        // Run the same read-only batch checks for a well-formed dummy signature.
+        // Never apply an update or arm execution on failed authentication.
+        if (!update || op.callData.length != 0) _checkedBatch(op.callData, IERC7821.execute.selector);
+        if (!authorized) return 1;
+
+        if (update) {
             _apply(execution);
             if (op.callData.length == 0) return 0;
             // A nonempty follow-up must still reach this same transport after any update.
@@ -72,10 +85,7 @@ contract Transport4337 is BatchTransport, IAccount {
                     && IERC7821(address(this)).supportsExecutionMode(ATOMIC_BATCH_MODE),
                 InvalidApplication()
             );
-        } else {
-            if (!_valid(executionHash(hash), sig)) return 1;
         }
-        _checkedBatch(op.callData, IERC7821.execute.selector);
         // Bind the capability to the implementation that will actually receive EntryPoint's call.
         PENDING_CALLER_SLOT.asAddress().tstore(msg.sender);
         PENDING_EXECUTION_SLOT.asBytes32()

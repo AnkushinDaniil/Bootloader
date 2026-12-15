@@ -18,7 +18,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
 
-    address private immutable FACTORY;
+    address private immutable BOOTLOADER;
 
     /// @dev executor is an external caller of execute, or zero for a selector-only module.
     struct Transport {
@@ -48,14 +48,15 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     event TransportRemoved(address indexed module);
 
     constructor(BootloaderFactory factory) {
-        FACTORY = address(factory);
+        BOOTLOADER = address(factory.bootloader());
     }
 
     modifier firstUse() {
         require(_activation().value == 0 && updateNonce() == 0, AlreadyInitialized());
-        require(msg.sender == FACTORY, Unauthorized());
+        require(msg.sender == address(this) && ERC1967Utils.getImplementation() == SELF, Unauthorized());
         _;
-        _activation().value = _authorityAt(SELF, updateNonce() + 1);
+        ++_nonce().value;
+        _activation().value = authorityHash();
     }
 
     /// @notice The factory's signed setup commits to every initial module, selector and executor.
@@ -69,7 +70,8 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         external
         firstUse
     {
-        _replace(next, proof);
+        // The existing first-use proof commits to the pre-installation authority.
+        _replace(next, proof, _authorityAt(BOOTLOADER, 0));
         _installAll(initial);
     }
 
@@ -164,12 +166,13 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     }
 
     function _idle() internal view override nonReentrantView {
+        require(_activation().value != 0, Unauthorized());
         require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
     }
 
     /// @dev Self-calls are native. External callers must use a registered transport.
     function execute(bytes32, bytes calldata) external payable {
-        require(!_reentrancyGuardEntered(), Unauthorized());
+        require(_activation().value != 0 && !_reentrancyGuardEntered(), Unauthorized());
         if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
             require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
         }
@@ -201,11 +204,12 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
 
     /// @dev Solidity handles these selectors before fallback. Reject misleading registrations.
     function _reserved(bytes4 s) private pure returns (bool) {
-        return s == 0 || s == this.execute.selector || s == this.supportsExecutionMode.selector
-            || s == this.activate.selector || s == this.activateWithSigner.selector
-            || s == this.initialAuthority.selector || s == this.implementation.selector
-            || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
-            || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
+        return s == 0 || s == this.supportsInterface.selector || s == this.execute.selector
+            || s == this.supportsExecutionMode.selector || s == this.activate.selector
+            || s == this.activateWithSigner.selector || s == this.initialAuthority.selector
+            || s == this.implementation.selector || s == this.installTransport.selector
+            || s == this.removeTransport.selector || s == this.transport.selector || s == this.transportFor.selector
+            || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
             || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signer.selector
             || s == this.signerHash.selector || s == this.authorityHash.selector || s == this.updateNonce.selector

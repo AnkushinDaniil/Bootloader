@@ -23,13 +23,18 @@ for unit in Bootloader BootloaderFactory Deploy; do
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
   check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/examples/|ERC7710" "$methods|$transport_methods"
 done
+# Target-specific readiness and authority checks stay out of canonical deployment.
+for unit in Bootloader BootloaderFactory; do
+  check_unit "$unit" "$unit" 'IERC1822|UUPSUpgradeable|IERC165|ERC165Checker|IAccountSigner|EstimateVerifier' \
+    'proxiableUUID|authorityHash|updateNonce|initialAuthority|supportsInterface'
+done
 # Every source outside src/examples must belong to the factory's dependency tree.
 diff -u \
   <(jq -r '.metadata.sources | keys[] | select(startswith("src/"))' out/BootloaderFactory.sol/BootloaderFactory.json) \
   <(find src -type f \( -name '*.sol' -o -name '*.yul' \) ! -path 'src/examples/*' | LC_ALL=C sort)
 check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods"
 check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/examples/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
-# Only one concrete contract in src can serve as the proxy's installed implementation.
+# AccountModular is the only UUPS implementation shipped under src/examples.
 implementations=$(jq -r '
   select((.bytecode.object | length) > 2 and .methodIdentifiers["proxiableUUID()"] != null)
   | .metadata.settings.compilationTarget | to_entries[]
@@ -42,6 +47,9 @@ jq -e '
   .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
   .methodIdentifiers["supportsExecutionMode(bytes32)"] == "d03c7914" and
   .methodIdentifiers["proxiableUUID()"] == "52d1902d" and
+  .methodIdentifiers["supportsInterface(bytes4)"] == "01ffc9a7" and
+  .methodIdentifiers["signer()"] == "238ac933" and
+  .methodIdentifiers["signerHash()"] == "1eab0ead" and
   .methodIdentifiers["installTransport((address,bytes4[],address))"] != null and
   .methodIdentifiers["activate(bytes32,(address,bytes4[],address)[])"] != null and
   .methodIdentifiers["removeTransport(address)"] != null
@@ -50,7 +58,8 @@ jq -e '
 # Only transports with external executors expose execute. Frames authorizes native account self-calls.
 module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/KeyConfig|auth/AccountAuth)"
 module_methods="$management|proxiableUUID|migrate|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signer\(|authorityHash"
-check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710" "$module_methods|$frames|$delegation"
+check_unit Transport1271 Transport1271 "$module_sources|$frames|$aa|$batch|Transport4337|Transport7710|DelegationManager" "$module_methods|$frames|$delegation|^execute"
+check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710|Transport1271|EstimateVerifier" "$module_methods|$frames|$delegation"
 check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager" "$module_methods|$frames|$delegation|validateUserOp|entryPoint|isValidSignature"
 check_unit DelegationManager DelegationManager "$module_sources|$frames|$aa|/Transport(4337|7710)?\.sol" "$module_methods|$frames|validateUserOp|entryPoint|^execute"
 check_unit TransportFrames TransportFrames "$module_sources|$aa|$batch|/Frame(Claims|Code)\.sol|Transport7710" "$module_methods|$delegation|validateUserOp|entryPoint|frameClaim"
@@ -60,6 +69,11 @@ jq -e '
     "verifyFrame(bytes32)": "7c2d30d0"
   } and (all(.abi[]; .type != "fallback" and .type != "receive"))
 ' out/TransportFrames.sol/TransportFrames.json >/dev/null
+jq -e '
+  .methodIdentifiers == {"isValidSignature(bytes32,bytes)": "1626ba7e"} and
+  (all(.abi[]; .type != "fallback" and .type != "receive")) and
+  (all(.abi[] | select(.type == "function"); .stateMutability == "view"))
+' out/Transport1271.sol/Transport1271.json >/dev/null
 for module in Transport4337 Transport7710; do
   jq -e '
     .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and

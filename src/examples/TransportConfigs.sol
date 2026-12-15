@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {AccountModular} from "./AccountModular.sol";
+import {Transport1271} from "./transports/Transport1271.sol";
 import {Transport4337} from "./transports/Transport4337.sol";
 import {Transport7710} from "./transports/Transport7710.sol";
 import {TransportFrames} from "./transports/frames/TransportFrames.sol";
@@ -22,6 +23,12 @@ library TransportConfigs {
         bytes4[] memory selectors = new bytes4[](2);
         selectors[0] = TransportFrames.verifyFrame.selector;
         selectors[1] = TransportFrames(module).frameLogic.selector;
+        return AccountModular.Transport(module, selectors, address(0));
+    }
+
+    function erc1271(address module) internal pure returns (AccountModular.Transport memory) {
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = Transport1271.isValidSignature.selector;
         return AccountModular.Transport(module, selectors, address(0));
     }
 

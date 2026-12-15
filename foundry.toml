@@ -10,7 +10,12 @@ bytecode_hash = "none"
 auto_detect_remappings = false
 # The embedded helper is compiled separately using solc 0.8.33 in strict assembly mode.
 skip = ["src/examples/transports/frames/FrameHelper.yul"]
+fs_permissions = [{access = "read", path = "./test/fixtures"}]
 remappings = [
+  "lib/leekt-bunker/src/:@openzeppelin/contracts/=lib/oz-bunker/contracts/",
+  "leekt/=lib/leekt-bunker/src/",
+  "lib/bunker/contracts/src/:@openzeppelin/contracts/=lib/bunker/contracts/lib/openzeppelin-contracts/contracts/",
+  "bunker/=lib/bunker/contracts/src/",
   "lean/=lib/lean-account/",
   "forge-std/=lib/lean-account/lib/forge-std/src/",
   "account-abstraction/=lib/lean-account/lib/account-abstraction/contracts/",

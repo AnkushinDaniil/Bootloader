@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+// bootloader.storage.Activation
+bytes32 constant ACTIVATION_SLOT = 0x1ed05c894ea5dafa629532c609e6dec9c12495fda7e7901e104f1789e0bc7600;
+// bootloader.storage.UpdateNonce
+bytes32 constant UPDATE_NONCE_SLOT = 0x3bc0c8dc13e033c2a3e066a99be3128c60723e4bfbd2388d0413afe16f1ca600;
+
 // bootloader.storage.Transports
 bytes32 constant TRANSPORTS_SLOT = 0xa4908a18582b3c5476f53f0dd9b2f63152108f890a574829fa784a3a248a9000;
 
@@ -14,7 +19,8 @@ bytes32 constant PENDING_EXECUTION_SLOT = 0xbcae6251cf50b079dfe1a8c4df23ecb577f4
 bytes32 constant KEY_PROOF_TYPEHASH = keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)");
 bytes32 constant SIGNED_UPDATE_TYPEHASH = keccak256("SignedUpdate(bytes32 state,bytes execution,uint256 deadline)");
 
-// ERC-7913
+// ERC-1271 and ERC-7913
+bytes32 constant ACCOUNT_SIGNATURE_TYPEHASH = keccak256("AccountSignature(bytes32 state,address caller,bytes32 hash)");
 bytes4 constant INVALID_SIGNATURE = 0xffffffff;
 
 // ERC-7710 and ERC-7579 single calls

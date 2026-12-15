@@ -2,9 +2,8 @@
 pragma solidity ^0.8.28;
 
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {MIGRATE_TYPEHASH} from "./Constants.sol";
-import {AccountAuth, IAuthority} from "./auth/AccountAuth.sol";
+import {AccountAuth} from "./auth/AccountAuth.sol";
 import {Signer, SignerLib} from "./auth/Signer.sol";
 
 /// @notice The proxy uses this code only during creation. Both calls are made by its factory.
@@ -25,18 +24,12 @@ contract Bootloader is AccountAuth {
     function migrate(address route, address implementation, bytes calldata initData, bytes calldata signature)
         external
     {
-        require(msg.sender == FACTORY && _nonce().value == 0, Unauthorized());
+        require(msg.sender == FACTORY && ERC1967Utils.getImplementation() == SELF, Unauthorized());
         bytes32 digest = _typed(
-            keccak256(abi.encode(MIGRATE_TYPEHASH, _authorityHash(), route, implementation, keccak256(initData)))
+            keccak256(abi.encode(MIGRATE_TYPEHASH, _authorityAt(SELF, 0), route, implementation, keccak256(initData)))
         );
         require(_valid(digest, signature), InvalidSignature());
-        _checkImplementation(implementation);
-        // A successor proves possession against the Bootloader and nonce zero.
-        // Run setup once before changing either field of that authority.
-        Address.functionDelegateCall(implementation, initData);
-        ++_nonce().value;
-        ERC1967Utils.upgradeToAndCall(implementation, "");
-        bytes32 expected = _activation().value;
-        require(expected != 0 && IAuthority(address(this)).authorityHash() == expected, InvalidSetup());
+        require(initData.length >= 4, InvalidSetup());
+        _installImplementation(implementation, initData);
     }
 }

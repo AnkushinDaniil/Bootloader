@@ -8,6 +8,9 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+if [[ "${1:-}" == --estimate ]]; then
+  forge build --offline test/Estimation.t.sol -q
+fi
 BOOTLOADER_EXPORT_COSTS=true forge test --offline --match-contract FirstUseCosts --json -vv > "$work/tests.json"
 anvil --steps-tracing --host 127.0.0.1 --port 0 --hardfork cancun --chain-id 31337 >"$work/node.log" 2>&1 &
 node_pid=$!
@@ -79,6 +82,7 @@ for profile in ECDSA LeanSphincs; do
   [[ "${event:129:1}" == 1 && $((16#${event:194:64})) == "$(read_benchmark_field UserOperationEvent)" ]]
   [[ "$(cast call --rpc-url "$url" "$marker" 'hits()(uint256)')" == 1 ]]
   if [[ "$profile" == ECDSA ]]; then
+    if [[ "${1:-}" == --estimate ]]; then node script/check-estimation.cjs "$url" "$marker"; fi
     # EntryPoint itself reads the clock. Its children must not use the direct relay deadline path.
     anvil_rpc debug_traceTransaction "$hash" '{"disableMemory":true,"disableStack":true,"disableStorage":true}' |
       jq -e '[.structLogs[] | select(.depth > 1) | .op] as $ops |
