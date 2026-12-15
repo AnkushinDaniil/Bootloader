@@ -2,7 +2,13 @@
 pragma solidity ^0.8.28;
 
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
-import {KEY_CONFIG_SLOT, ACTIVATION_SLOT, UPDATE_NONCE_SLOT, PENDING_EXECUTION_SLOT} from "../src/Constants.sol";
+import {
+    KEY_CONFIG_SLOT,
+    ACTIVATION_SLOT,
+    UPDATE_NONCE_SLOT,
+    DELEGATION_NONCE_SLOT,
+    PENDING_EXECUTION_SLOT
+} from "../src/Constants.sol";
 import {AccountSetup} from "./AccountSetup.sol";
 
 contract ConstantsTest is AccountSetup {
@@ -10,6 +16,7 @@ contract ConstantsTest is AccountSetup {
         assertEq(KEY_CONFIG_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.KeyConfig"));
         assertEq(ACTIVATION_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.Activation"));
         assertEq(UPDATE_NONCE_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.UpdateNonce"));
+        assertEq(DELEGATION_NONCE_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.DelegationNonce"));
         assertEq(PENDING_EXECUTION_SLOT, keccak256("bootloader.storage.PendingExecution"));
     }
 

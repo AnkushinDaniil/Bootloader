@@ -181,7 +181,24 @@ contract FrameRoutesTest is FrameSetup {
         _direct(address(dual));
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x125bebd9de2acfdffdd1cf1e2a58b7d7d4a41d18052fcad8b2754ab6750b0c5f);
+        assertEq(_frameHash(req), 0xdb0933c08628dd59264a4a9eb91cf0fefa67efbe3ac69d40edcc15d17592485c);
+    }
+
+    function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {
+        _direct(address(onlyFrames));
+        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        bytes memory action = abi.encodeCall(AccountUpdates.signerHash, ());
+        // Both requests commit to the new authority and the same fresh protocol nonce.
+        Request memory former = _request("", action, OWNER_KEY);
+        Request memory current = _request("", action, OTHER_KEY);
+        bytes memory cause =
+            abi.encodeWithSelector(FrameClaims.MissingClaim.selector, SECP, bytes32(uint256(uint160(other))));
+        vm.expectRevert(abi.encodeWithSelector(VerificationFailed.selector, cause));
+        this.processFrame(former);
+        (bool ok, bytes memory result) = this.processFrame(current);
+        assertTrue(ok);
+        assertEq(abi.decode(result, (bytes32)), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(vm.getNonce(proxy), current.nonce + 1);
     }
 
     function testExternalFrameValidatorRejectsAnUnresolvableVerifier() public {

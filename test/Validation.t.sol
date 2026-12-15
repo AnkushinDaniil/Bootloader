@@ -7,6 +7,7 @@ import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {Account4337} from "../src/transports/Account4337.sol";
+import {TransportAccount} from "../src/transports/TransportAccount.sol";
 import {AccountAuth} from "../src/AccountAuth.sol";
 import {Marker, AccountSetup} from "./AccountSetup.sol";
 
@@ -138,14 +139,25 @@ contract ValidationPersistenceTest is ValidationSetup {
         assertEq(account.updateNonce(), 2);
     }
 
-    function testNoAppDispatchToReceiverWithoutExecutionAbi() public {
-        bytes memory change = _single(1, _code(address(onlyFrames), ""));
+    function testSharedBatchAbiDoesNotGrantEntryPointAccessAfterSwitch() public {
+        _switchWithoutEntryPoint(address(onlyFrames));
+    }
+
+    function testDelegationReceiverAlsoRequiresEmptyUserOpCalldata() public {
+        _switchWithoutEntryPoint(_deploy("Account7710.sol:Account7710", abi.encode(issuer)));
+    }
+
+    function _switchWithoutEntryPoint(address next) private {
+        assertTrue(IERC7821(next).supportsExecutionMode(BASIC));
+        bytes memory change = _single(1, _code(next, ""));
         PackedUserOperation memory op = _update(change, _mark(), OWNER_KEY);
+        vm.expectCall(next, abi.encodePacked(Account4337.entryPoint.selector), 1);
+        vm.expectCall(address(marker), abi.encodeCall(marker.mark, ()), 0);
         _aa23(0, "");
         _handle(op);
         _unchanged();
         _receipt(_update(change, "", OWNER_KEY), true);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), next);
     }
 }
 
@@ -175,7 +187,7 @@ contract ValidationIsolationTest is ValidationSetup {
         sender.execute(BASIC, "");
         op.callData = bytes.concat(op.callData, hex"00");
         op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
-        _aa23(0, abi.encodeWithSelector(Account4337.InvalidApplication.selector));
+        _aa23(0, abi.encodeWithSelector(TransportAccount.InvalidApplication.selector));
         _handle(op);
         _unchanged();
     }

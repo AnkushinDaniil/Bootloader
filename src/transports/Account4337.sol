@@ -3,11 +3,8 @@ pragma solidity ^0.8.28;
 
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
-import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
-import {BatchExecutionLib} from "leekt/lib/BatchExecutionLib.sol";
 import {
     ENTRY_POINT_V09,
     UPDATE_VERSION,
@@ -20,12 +17,11 @@ import {BootloaderFactory} from "../BootloaderFactory.sol";
 import {TransportAccount} from "./TransportAccount.sol";
 
 /// @notice EntryPoint v0.9. Updates commit in validation. Only the application reaches execute.
-contract Account4337 is TransportAccount, IAccount, IERC7821 {
+contract Account4337 is TransportAccount, IAccount {
     using TransientSlot for TransientSlot.Bytes32Slot;
 
     using TransientSlot for bytes32;
 
-    error InvalidApplication();
     error PendingExecution();
 
     constructor(BootloaderFactory source) TransportAccount(source) {}
@@ -75,39 +71,24 @@ contract Account4337 is TransportAccount, IAccount, IERC7821 {
             if (!_valid(validationUpdateHash(hash, execution), sig[end:])) return 1;
             _apply(execution);
             if (op.callData.length == 0) return 0;
-            // A receiver without an execution ABI can only be installed with empty callData.
+            // Other transports also implement ERC-7821. The new receiver must accept this EntryPoint.
             if (ERC1967Utils.getImplementation() != SELF) {
-                require(IERC7821(address(this)).supportsExecutionMode(ATOMIC_BATCH_MODE), InvalidApplication());
+                require(
+                    this.entryPoint() == entryPoint() && this.supportsExecutionMode(ATOMIC_BATCH_MODE),
+                    InvalidApplication()
+                );
             }
         } else {
             if (!_valid(executionHash(hash), sig)) return 1;
         }
-        _checkApplication(op.callData);
+        _checkedBatch(op.callData);
         // Bind the capability to the implementation that will actually receive EntryPoint's call.
         PENDING_EXECUTION_SLOT.asBytes32()
             .tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(op.callData))));
         return 0;
     }
 
-    function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
-        return mode == ATOMIC_BATCH_MODE;
-    }
-
-    function _checkApplication(bytes calldata cd) private view {
-        require(BatchExecutionLib.hasExecuteSelector(cd), InvalidApplication());
-        (bytes32 mode, bytes memory data) = abi.decode(cd[4:], (bytes32, bytes));
-        require(supportsExecutionMode(mode), InvalidApplication());
-        Execution[] memory calls = abi.decode(data, (Execution[]));
-        require(
-            calls.length != 0 && keccak256(cd) == keccak256(abi.encodeCall(this.execute, (mode, abi.encode(calls)))),
-            InvalidApplication()
-        );
-        for (uint256 i; i < calls.length; ++i) {
-            require(calls[i].target != address(0) && calls[i].target != address(this), InvalidApplication());
-        }
-    }
-
-    function execute(bytes32, bytes calldata executionData) external payable {
+    function _authorizeExecution() internal view virtual override {
         require(msg.sender == ENTRY_POINT_V09, Unauthorized());
         bytes32 hash = entryPoint().getCurrentUserOpHash();
         require(
@@ -115,8 +96,9 @@ contract Account4337 is TransportAccount, IAccount, IERC7821 {
                 && PENDING_EXECUTION_SLOT.asBytes32().tload() == keccak256(abi.encode(SELF, hash, keccak256(msg.data))),
             Unauthorized()
         );
-        _checkApplication(msg.data);
-        BatchExecutionLib.executeBatchCalldata(executionData);
-        PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
+    }
+
+    function _afterExecution() internal override {
+        if (msg.sender == ENTRY_POINT_V09) PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
     }
 }

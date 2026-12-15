@@ -6,7 +6,6 @@ import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAcc
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {ISenderCreator} from "account-abstraction/interfaces/ISenderCreator.sol";
 import {SignerLib} from "../src/Signer.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
 import {FrameSetup} from "./FrameSetup.sol";
 
@@ -14,7 +13,7 @@ import {FrameSetup} from "./FrameSetup.sol";
 contract TransportLifecycle is FrameSetup {
     function testOneAddressThreeTransportSets() public {
         bytes32 expectedSigner = keccak256(abi.encode(_ecdsa(owner)));
-        bytes memory read = abi.encodeCall(AccountUpdates.signerHash, ());
+        bytes memory batch = _mark();
         PackedUserOperation memory first = _firstOp();
         assertEq(proxy.code.length, 0);
         vm.expectCall(address(ep.senderCreator()), abi.encodeCall(ISenderCreator.createSender, first.initCode));
@@ -24,7 +23,7 @@ contract TransportLifecycle is FrameSetup {
         _receipt(first, true);
         assertEq(marker.hits(), 1);
         assertEq(marker.lastCaller(), proxy);
-        Request memory unavailable = _request("", read, OWNER_KEY);
+        Request memory unavailable = _request("", batch, OWNER_KEY);
         vm.expectRevert(abi.encodeWithSelector(VerificationFailed.selector, bytes("")));
         this.processFrame(unavailable);
         assertEq(vm.getNonce(proxy), unavailable.nonce);
@@ -34,12 +33,16 @@ contract TransportLifecycle is FrameSetup {
         _receipt(_update(_single(1, _code(address(dual), "")), "", OWNER_KEY), true);
         _receipt(_ordinary(), true);
         assertEq(marker.hits(), 2);
-        assertEq(abi.decode(_sender(read), (bytes32)), expectedSigner);
+        _sender(batch);
+        assertEq(marker.hits(), 3);
+        assertEq(marker.lastCaller(), proxy);
         _stage(2, address(dual), expectedSigner, "ERC-4337 + Frames (modeled)");
 
         // One authorized SENDER self-call changes the implementation. Sign a new frame after it.
         _sender(_code(address(onlyFrames), ""));
-        assertEq(abi.decode(_sender(read), (bytes32)), expectedSigner);
+        _sender(batch);
+        assertEq(marker.hits(), 4);
+        assertEq(marker.lastCaller(), proxy);
         _assertRemoved();
         _stage(3, address(onlyFrames), expectedSigner, "Frames (modeled)");
     }
@@ -55,7 +58,7 @@ contract TransportLifecycle is FrameSetup {
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOpWithRevert.selector, 0, "AA23 reverted", bytes("")));
         _handle(fresh);
         assertEq(ep.getNonce(proxy, 0), fresh.nonce);
-        assertEq(marker.hits(), 2);
+        assertEq(marker.hits(), 4);
     }
 
     function _stage(uint256 epoch, address target, bytes32 expectedSigner, string memory transports) private view {

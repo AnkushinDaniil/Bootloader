@@ -8,6 +8,8 @@ bytes32 constant KEY_CONFIG_SLOT = 0xf64b49e8b37b9d31bea574c941739d07b6a44556535
 bytes32 constant ACTIVATION_SLOT = 0x1ed05c894ea5dafa629532c609e6dec9c12495fda7e7901e104f1789e0bc7600;
 // bootloader.storage.UpdateNonce
 bytes32 constant UPDATE_NONCE_SLOT = 0x3bc0c8dc13e033c2a3e066a99be3128c60723e4bfbd2388d0413afe16f1ca600;
+// bootloader.storage.DelegationNonce
+bytes32 constant DELEGATION_NONCE_SLOT = 0x0ae6b1c022a5f0f1e46c6a10565b45abe4dbe95f8e9020afbd27e1017a134000;
 
 // CREATE2 and EIP-712
 bytes32 constant ACCOUNT_SALT = bytes32(0);
@@ -24,12 +26,22 @@ bytes32 constant SIGNED_UPDATE_TYPEHASH = keccak256("SignedUpdate(bytes32 state,
 // ERC-7913
 bytes4 constant INVALID_SIGNATURE = 0xffffffff;
 
+// ERC-7710 and ERC-7579 single calls
+bytes32 constant SINGLE_DEFAULT = bytes32(0);
+bytes32 constant SINGLE_TRY = bytes32(bytes2(0x0001));
+bytes32 constant DELEGATION_TYPEHASH = keccak256(
+    "Delegation(bytes32 state,address redeemer,uint256 nonce,bytes32 mode,bytes execution,uint256 deadline,uint256 gasLimit,bytes updates)"
+);
+uint256 constant DELEGATION_GAS_RESERVE = 60_000;
+
 // ERC-4337 and ERC-7821
 address constant ENTRY_POINT_V09 = 0x433709009B8330FDa32311DF1C2AFA402eD8D009;
 bytes4 constant UPDATE_VERSION = bytes4("BL01");
 bytes32 constant VALIDATION_TYPEHASH =
     keccak256("ValidationUpdate(bytes4 version,bytes32 state,bytes32 userOpHash,bytes execution)");
 bytes32 constant EXECUTION_TYPEHASH = keccak256("Execution(bytes32 state,bytes32 userOpHash)");
+// execute selector, mode, bytes offset and bytes length precede abi.encode(Call[]).
+uint256 constant EXECUTION_DATA_OFFSET = 4 + 3 * 32;
 bytes32 constant ATOMIC_BATCH_MODE = bytes32(bytes1(0x01));
 // Transient slot, keccak256("bootloader.storage.PendingExecution").
 bytes32 constant PENDING_EXECUTION_SLOT = 0xbcae6251cf50b079dfe1a8c4df23ecb577f447e68b3eb75194d42fe4f8c95502;

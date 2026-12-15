@@ -7,4 +7,9 @@ import {IFrameValidation} from "./frames/IFrameValidation.sol";
 
 contract AccountDual is Account4337, FramesSupport {
     constructor(IFrameValidation logic) Account4337(logic.source()) FramesSupport(logic) {}
+
+    function _authorizeExecution() internal view override {
+        if (msg.sender == address(this)) _idle();
+        else super._authorizeExecution();
+    }
 }

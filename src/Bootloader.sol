@@ -31,6 +31,8 @@ contract Bootloader is AccountAuth {
         );
         require(_valid(digest, signature), InvalidSignature());
         _checkImplementation(implementation);
+        // A successor proves possession against the Bootloader and nonce zero.
+        // Run setup once before changing either field of that authority.
         Address.functionDelegateCall(implementation, initData);
         ++_nonce().value;
         ERC1967Utils.upgradeToAndCall(implementation, "");

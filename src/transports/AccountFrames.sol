@@ -27,4 +27,8 @@ abstract contract FramesSupport is AccountAuth {
 
 contract AccountFrames is TransportAccount, FramesSupport {
     constructor(IFrameValidation logic) TransportAccount(logic.source()) FramesSupport(logic) {}
+
+    function _authorizeExecution() internal view override {
+        require(msg.sender == address(this), Unauthorized());
+    }
 }

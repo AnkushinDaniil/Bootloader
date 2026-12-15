@@ -20,7 +20,7 @@ The [factory](src/BootloaderFactory.sol) creates the proxy with `setSigner` as c
 forge test --match-contract TransportLifecycle -vv
 ```
 
-The [example](test/TransportLifecycle.t.sol) prints the same proxy and signer hash at each step.
+The [example](test/TransportLifecycle.t.sol) sends the same marker batch through ERC-4337 and Frames. It prints the same proxy and signer hash at each step.
 
 | Active implementation | Update nonce | Evidence |
 | --- | ---: | --- |
@@ -60,8 +60,45 @@ The signed implementation and initializer are trusted code. The account has no s
 [AccountUpdates](src/AccountUpdates.sol) keeps the `updateSigners` and `updateImplementation` selectors. The existing `updateSigners((address,bytes)[])` wire format accepts exactly one pair. A new pair requires a raw proof in a one-element `abi.encode(bytes[] proofs)` suffix. An unchanged pair needs no proof. A single authorization may bind both updates in that order. Each write advances the epoch. The current authority is `keccak256(abi.encode(implementation, epoch, signer))`.
 
 * Direct relays use `executeWithSignature` for expiring updates. The self-call path uses the same upgrade checks.
-* ERC-4337 uses the `BL01` signature envelope. Mandatory updates commit in validation. Empty `callData` skips execution. The installed implementation receives any optional [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) atomic batch. A pending dispatch binds the implementation, UserOp hash and exact calldata and blocks a second validation or update.
+* ERC-4337 uses the `BL01` signature envelope. Mandatory updates commit in validation. Empty `callData` skips execution. Use empty `callData` when switching to a transport without the same EntryPoint. A pending dispatch binds the implementation, UserOp hash and exact calldata and blocks a second validation or update.
 * If execution reverts or exhausts its gas, a settled bundle retains the update and consumed authorization. Failed setup prevents application execution. A reverted bundle rolls everything back.
+
+### Shared batch execution
+
+[TransportAccount](src/transports/TransportAccount.sol) implements [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) once. Every installed account accepts exactly `execute(bytes32(bytes1(0x01)), abi.encode(calls))` with a nonempty array of `(address target, uint256 value, bytes data)`. The shared code checks the full encoding and rejects zero and self targets before executing the first call. A failed call reverts the batch with its original error.
+
+Each transport implements `_authorizeExecution()`. Mode discovery tells wallets how to encode a batch. Caller authorization is separate.
+
+| Implementation | Authorized caller of `execute` |
+| --- | --- |
+| [Account4337](src/transports/Account4337.sol) | EntryPoint v0.9 with the matching pending UserOp. The marker stays live throughout the batch. |
+| [AccountFrames](src/transports/AccountFrames.sol) | The proxy itself through an approved SENDER frame. |
+| [AccountDual](src/transports/AccountDual.sol) | Either path. A pending UserOp blocks the self-call path. |
+| [Account7710](src/transports/Account7710.sol) | The proxy itself during a signed batch redemption. Delegates call `redeemDelegations`. |
+
+### Delegation transport
+
+Install [Account7710](src/transports/Account7710.sol) through the existing factory or an approved implementation update. The proxy is its own [ERC-7710 manager](https://eips.ethereum.org/EIPS/eip-7710). The delegate calls `redeemDelegations(contexts, modes, executions)` on the proxy. There is no external manager approval, EntryPoint or ERC-1271 signature path.
+
+Each permission authorizes one exact [ERC-7579 execution](https://eips.ethereum.org/EIPS/eip-7579#execution-behavior). Query `supportsDelegationMode` for redemption modes. Use 32-byte unsigned integers for value, deadline and gas limit.
+
+```text
+single    = target[20] || value[32] || calldata
+batch     = abi.encode(calls)
+digest    = proxy.delegationHash(delegate, mode, execution, deadline, gasLimit, updates)
+context   = deadline[32] || gasLimit[32] || uint16_be(signature.length) || signature || updates
+```
+
+Use `single` or `batch` as `execution` and sign the digest with the current credential. It binds the chain, proxy, authority, redeeming caller, delegation nonce and all call parameters. An ordinary call consumes only `delegationNonce()`. The shared `updateNonce()` still advances for each signer or implementation update.
+
+| Intent | Mode | Execution and updates |
+| --- | --- | --- |
+| Call an application | `bytes32(0)` | Use a nonzero gas limit and empty updates. A revert rolls back redemption. |
+| Run an atomic batch | `bytes32(bytes1(0x01))` | Sign the batch bytes with a nonzero gas limit and empty updates. The proxy calls its shared `execute` internally. |
+| Update only | `bytes32(0)` | Target the proxy with zero value and gas limit. Use `executeUpdates` as calldata and leave the context suffix empty. |
+| Try an application, optionally after a mandatory update | `bytes32(bytes2(0x0001))` | Target the application with a nonzero gas limit. Append any mandatory `executeUpdates` calldata to the context. A failed call emits `Redeemed` with `success = false`. |
+
+Use one TRY permission to retain an update after application failure. Invalid authorization, failed setup, insufficient outer gas or a reverted outer transaction rolls everything back. Batch entries use consecutive delegation nonces and the authority resulting from preceding updates. A switch to another implementation must be last. The [delegation tests](test/Account7710.t.sol) cover the wallet encoding and failure cases. Permission contexts are specific to this manager.
 
 ### Frames transport
 
@@ -78,9 +115,9 @@ The [benchmark](script/measure-first-use.sh) replays signed transactions on disp
 | First use | Signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Integrated ECDSA | 1 | 248 | 1,184 | 1,284 | 361,625 |
-| ECDSA | 2 | 504 | 1,440 | 1,540 | 398,273 |
+| ECDSA | 2 | 504 | 1,440 | 1,540 | 396,630 |
 | Integrated SPHINCS | 1 | 280 | 6,784 | 6,884 | 590,870 |
-| SPHINCS | 2 | 6,104 | 12,608 | 12,708 | 824,730 |
+| SPHINCS | 2 | 6,104 | 12,608 | 12,708 | 822,816 |
 
 Each framed approval costs 67 bytes for ECDSA and 5,648 bytes for the pinned SPHINCS signer. Public bundler acceptance is unverified. The two-signature SPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit.
 
@@ -88,9 +125,10 @@ Each framed approval costs 67 bytes for ECDSA and 5,648 bytes for the pinned SPH
 | --- | ---: |
 | Bootloader | 3,192 |
 | BootloaderFactory | 1,934 |
-| Account4337 | 11,077 |
-| AccountDual | 11,581 |
-| AccountFrames | 7,758 |
+| Account4337 | 10,697 |
+| Account7710 | 10,077 |
+| AccountDual | 11,241 |
+| AccountFrames | 8,619 |
 | FrameClaims | 1,872 |
 | Each adapter | 790 |
 
