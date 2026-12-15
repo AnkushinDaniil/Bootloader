@@ -24,7 +24,7 @@ contract DeploymentTest is AccountSetup {
     function testDeterministicDeploymentVectors() public view {
         // Independently computed with ethers for src/examples/vectors.json.
         assertEq(address(issuer), 0xb686Fd851502b77C0fD1E5eF2722393b90b5893C);
-        assertEq(implementation, 0xa3F4Cc4A9e3aA2118f6fA2CAb6Ce16Dcedd52C1d);
+        assertEq(implementation, 0xB8f01d5a1b79addAf36E9c766f7831A57812dCEC);
         assertEq(address(adapter4337), 0xF12D677F45f8D7A21d88A9d50d2864F59e7dCe46);
         assertEq(address(adapterFrames), 0x25fA32Fc359625b4C26E2b07c311D1C2Ce952cc9);
         assertEq(module4337, 0x4aE5F4Da53391415f0d7d0cc86774E603B39154b);

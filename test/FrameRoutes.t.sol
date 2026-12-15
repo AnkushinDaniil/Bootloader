@@ -184,7 +184,7 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x37aca4210f8744cd42a4b29b398d1f1a4ccc80b9469bee2c3f2df4a99e1c36f6);
+        assertEq(_frameHash(req), 0x442684eab0467a5d8ea16265e6b3df8c5e8e8e564aeafa11a77418be486b8137);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {

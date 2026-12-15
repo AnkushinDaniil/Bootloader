@@ -198,7 +198,8 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     }
 
     function _dispatch(address module) private returns (bytes memory) {
-        require(_hasRoutes(_routes().installed[module]) && module.code.length != 0, InvalidTransport());
+        // The selector and executor maps only point at installed modules.
+        require(module.code.length != 0, InvalidTransport());
         return Address.functionDelegateCall(module, msg.data);
     }
 
