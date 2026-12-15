@@ -1,0 +1,6 @@
+[submodule "lib/lean-account"]
+	path = lib/lean-account
+	url = https://github.com/ethereum/lean-account
+[submodule "lib/bunker"]
+	path = lib/bunker
+	url = https://github.com/yoavw/bunker_mode_account
