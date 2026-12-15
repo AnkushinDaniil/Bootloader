@@ -16,6 +16,27 @@ contract Secp256k1Verifier is IERC7913SignatureVerifier {
     }
 }
 
+/// @notice Every listed verifier must accept its own key. The key is abi.encode(address[] verifiers, bytes[] keys).
+///         The signature is abi.encode(bytes[] signatures), in the same order.
+contract AllOfVerifier is IERC7913SignatureVerifier {
+    function verify(bytes calldata key, bytes32 digest, bytes calldata signature) external view returns (bytes4) {
+        (address[] memory verifiers, bytes[] memory keys) = abi.decode(key, (address[], bytes[]));
+        bytes[] memory signatures = abi.decode(signature, (bytes[]));
+        if (verifiers.length == 0 || keys.length != verifiers.length || signatures.length != verifiers.length) {
+            return INVALID_SIGNATURE;
+        }
+        for (uint256 i; i < verifiers.length; ++i) {
+            if (
+                IERC7913SignatureVerifier(verifiers[i]).verify(keys[i], digest, signatures[i])
+                    != IERC7913SignatureVerifier.verify.selector
+            ) {
+                return INVALID_SIGNATURE;
+            }
+        }
+        return IERC7913SignatureVerifier.verify.selector;
+    }
+}
+
 /// @notice The public key is P || root. The message is digest || 0x00000000.
 contract SphincsVerifier is IERC7913SignatureVerifier {
     Sphincs public immutable primitive = new Sphincs();
