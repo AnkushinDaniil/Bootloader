@@ -98,7 +98,7 @@ contract BootloaderTest is BootSetup {
     }
 
     function testBunkerInitializationAndRotation() public {
-        SimpleBunkerModeAccount dest = targets.yoav();
+        SimpleBunkerModeAccount dest = new SimpleBunkerModeAccount(entryPoint);
         (address coSigner, uint256 coKey) = makeAddrAndKey("co-signer");
         LeanAccount.Signer[] memory keys = new LeanAccount.Signer[](2);
         keys[0] = _list(alice)[0];
@@ -108,7 +108,10 @@ contract BootloaderTest is BootSetup {
         address emergency = makeAddr("emergency");
         keys[0] = _once(bob)[0];
         keys[1] = _once(emergency)[0];
-        bytes memory execution = BootloaderCalls.bunkerAnyOf(0, address(dest), targets.oneTime(), keys);
+        // The client explicitly chooses any-of on the new account. Both existing keys sign.
+        address[] memory owners = new address[](2);
+        (owners[0], owners[1]) = (bob, emergency);
+        bytes memory execution = BootloaderCalls.both(0, keys, address(dest), abi.encodeCall(dest.initialize, owners));
         PackedUserOperation memory change = _operation(execution, true, aliceKey);
         _expectFailedOp("AA24 signature error");
         _handle(change);

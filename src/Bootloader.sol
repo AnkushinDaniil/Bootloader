@@ -2,9 +2,11 @@
 pragma solidity ^0.8.28;
 
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
+import {IAccountExecute} from "account-abstraction/interfaces/IAccountExecute.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {TokenCallbackHandler} from "account-abstraction/accounts/callback/TokenCallbackHandler.sol";
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
+import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Bytes} from "@openzeppelin/contracts/utils/Bytes.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
@@ -15,7 +17,6 @@ import {TransientAuthLib} from "leekt/lib/TransientAuthLib.sol";
 import {BATCH_MODE, BATCH_OPDATA_MODE} from "leekt/Constants.sol";
 import {LeanFrameAccount} from "lean/src/frame/LeanFrameAccount.sol";
 import {LeanAuth, LeanSetup} from "./LeanAuth.sol";
-import {Destinations} from "./Destinations.sol";
 
 /// @notice An ERC-1967 account with independent signer and implementation updates.
 ///         Validation commits mandatory changes before EntryPoint dispatches the application.
@@ -24,7 +25,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     using TransientSlot for TransientSlot.BooleanSlot;
 
     IEntryPoint public constant entryPoint = IEntryPoint(0x433709009B8330FDa32311DF1C2AFA402eD8D009);
-    Destinations public immutable destinations;
+    address private immutable SELF = address(this);
     bytes4 public constant VERSION = bytes4("BL01");
 
     // One pending execution at most. A per-operation capability is checked
@@ -53,6 +54,8 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
 
     error Unauthorized();
     error InvalidUpdates();
+    error InvalidImplementation();
+    error InvalidApplication();
     error BadNonce();
     error InvalidSignature();
     error PendingExecution();
@@ -64,14 +67,12 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
     event ApplicationResult(bytes32 indexed executionHash, address indexed target, bool success);
 
-    constructor(LeanSetup.Verifiers memory verifiers, Destinations targets) LeanAuth(verifiers, targets.oneTime()) {
-        destinations = targets;
-    }
+    constructor(LeanSetup.Verifiers memory verifiers) LeanAuth(verifiers) {}
 
     receive() external payable {}
 
     /// @dev The proxy may initialize only in its constructor. Leave the OZ
-    /// Initializable namespace available for a later Bunker handoff.
+    /// Initializable namespace available for a future implementation.
     function initialize(LeanAccount.Signer[] calldata initial) external {
         require(address(this).code.length == 0 && ERC1967Utils.getImplementation() != address(0), Unauthorized());
         _initialize(initial);
@@ -89,7 +90,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     }
 
     function proxiableUUID() external view returns (bytes32) {
-        require(ERC1967Utils.getImplementation() == address(0), Unauthorized());
+        require(address(this) == SELF, Unauthorized());
         return ERC1967Utils.IMPLEMENTATION_SLOT;
     }
 
@@ -111,19 +112,27 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
         emit SignersUpdated(++_nonce().value, keccak256(abi.encode(next)));
     }
 
+    /// @dev Signers choose the UUPS code and exact mandatory initializer.
+    /// The destination must revert if its own setup or proofs are invalid.
     function updateImplementation(address next, bytes calldata initData) external onlySelf {
-        bool paired = PAIRED.tload();
-        require(paired || !_hasOneTime(), RotationRequired());
+        require(PAIRED.tload() || !_hasOneTime(), RotationRequired());
         require(
             keccak256(msg.data) == keccak256(abi.encodeCall(this.updateImplementation, (next, initData))),
             InvalidUpdates()
         );
-        destinations.checkUpgrade(ERC1967Utils.getImplementation(), next, initData, paired);
-        // Only runtime-identical Bootloader code or a pinned UUPS implementation can
-        // pass checkUpgrade. The latter may run its exact initializer once.
-        emit ImplementationUpdated(++_nonce().value, next, keccak256(initData));
+        require(next != SELF && next != address(this) && next.code.length != 0, InvalidImplementation());
+        try IERC1822Proxiable(next).proxiableUUID() returns (bytes32 uuid) {
+            require(uuid == ERC1967Utils.IMPLEMENTATION_SLOT, InvalidImplementation());
+        } catch {
+            revert InvalidImplementation();
+        }
+
+        uint256 epoch = ++_nonce().value;
+        bytes32 expected = _authorityHash(next);
         ERC1967Utils.upgradeToAndCall(next, initData);
-        require(ERC1967Utils.getImplementation() == next, InvalidUpdates());
+        // Read proxy storage directly. No destination getters are required.
+        require(authorityHash() == expected, InvalidImplementation());
+        emit ImplementationUpdated(epoch, next, keccak256(initData));
     }
 
     /// @notice Single operation or signer replacement followed by code update.
@@ -194,8 +203,10 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
             bytes calldata execution = sig[8:end];
             if (!_valid(validationUpdateHash(hash, execution), sig[end:])) return 1;
             _apply(execution);
-            // A rejected ABI reverts every write above. No application CALL here.
-            destinations.checkApplication(ERC1967Utils.getImplementation(), op.nonce, op.callData);
+            if (op.callData.length != 0) {
+                if (ERC1967Utils.getImplementation() == SELF) _checkBatch(op.callData);
+                else _checkDispatch(bytes4(op.callData));
+            }
         } else {
             // Execution path for reusable keys. It offers no persistence
             // on execution failure and must never spend a one-time authority.
@@ -205,14 +216,48 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
             if (bytes4(op.callData) == this.executeUpdates.selector) {
                 _checkExecution(op.callData);
             } else {
-                destinations.checkApplication(ERC1967Utils.getImplementation(), op.nonce, op.callData);
+                _checkBatch(op.callData);
             }
         }
         if (op.callData.length != 0) {
-            PENDING.tstore(keccak256(abi.encode(hash, keccak256(op.callData))));
+            PENDING.tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(op.callData))));
             TransientAuthLib.mark(AUTH, hash);
         }
         return 0;
+    }
+
+    /// @dev The destination owns its ABI. Reserve the update selectors and
+    /// the ERC-4337 selector that would cause EntryPoint to rewrite callData.
+    function _checkDispatch(bytes4 selector) private pure {
+        require(
+            selector != Bootloader.executeUpdates.selector && selector != Bootloader.updateImplementation.selector
+                && selector != Bootloader.updateSigners.selector && selector != IAccountExecute.executeUserOp.selector,
+            InvalidApplication()
+        );
+    }
+
+    /// @dev Only interpret Bootloader's own ERC-7821 application envelope.
+    function _checkBatch(bytes calldata cd) private view {
+        require(BatchExecutionLib.hasExecuteSelector(cd), InvalidApplication());
+        (bytes32 mode, bytes memory payload) = abi.decode(cd[4:], (bytes32, bytes));
+        Execution[] memory calls;
+        if (mode == BATCH_OPDATA_MODE) {
+            (bool ok,, bytes calldata meta) = BatchExecutionLib.parseBatchOpData(cd);
+            require(ok && meta.length == 0, InvalidApplication());
+            (calls,) = abi.decode(payload, (Execution[], bytes));
+            payload = abi.encode(calls, bytes(""));
+        } else {
+            require(mode == BATCH_MODE, InvalidApplication());
+            calls = abi.decode(payload, (Execution[]));
+            payload = abi.encode(calls);
+        }
+        require(
+            calls.length != 0 && keccak256(cd) == keccak256(abi.encodeCall(this.execute, (mode, payload))),
+            InvalidApplication()
+        );
+        for (uint256 i; i < calls.length; ++i) {
+            require(calls[i].target != address(0) && calls[i].target != address(this), InvalidApplication());
+        }
     }
 
     function _checkExecution(bytes calldata cd) private view {
@@ -231,15 +276,15 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     function _consumeExecution() private {
         require(msg.sender == address(entryPoint), Unauthorized());
         bytes32 hash = TransientAuthLib.currentUserOpHash();
-        require(PENDING.tload() == keccak256(abi.encode(hash, keccak256(msg.data))), Unauthorized());
+        require(PENDING.tload() == keccak256(abi.encode(SELF, hash, keccak256(msg.data))), Unauthorized());
         require(hash != 0 && TransientAuthLib.isAuthorized(AUTH, hash), Unauthorized());
         PENDING.tstore(0);
     }
 
-    /// @notice Application execution only. Validation checked the exact batch,
-    /// including mode, targets, canonical byte layout and nonempty calls.
+    /// @notice Enforce our batch rules even when another implementation validated the operation.
     function execute(bytes32 mode, bytes calldata data) external payable {
         _consumeExecution();
+        _checkBatch(msg.data);
         IN_ACTION.tstore(true);
         if (mode == BATCH_MODE) BatchExecutionLib.executeBatchCalldata(data);
         else if (mode == BATCH_OPDATA_MODE) BatchExecutionLib.executeBatchOpDataCalldata(data);
@@ -322,7 +367,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     }
 
     /// @dev A view check can never retire a key. No off-chain signature
-    /// authorizes ERC-1271 in this migration-only implementation.
+    /// authorizes ERC-1271 in Bootloader.
     function isValidSignature(bytes32, bytes calldata) external pure returns (bytes4) {
         return 0xffffffff;
     }

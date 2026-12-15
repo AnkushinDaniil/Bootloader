@@ -31,11 +31,11 @@ contract PersistenceTest is BootSetup {
     }
 
     function testImplementationOnlyRevertRetainsReusableKey() public {
-        bytes memory change = _single(_implementation(address(targets.lean()), ""));
+        bytes memory change = _single(_implementation(address(implementation), ""));
         vm.expectCall(address(app), abi.encodeCall(app.fail, ()), 1);
         _receipt(_validated(change, _lean(abi.encodeCall(app.fail, ())), aliceKey), false);
         assertEq(_epoch(), 1);
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
         _assertSigners(LeanAccount(payable(address(account))), _list(alice));
         PackedUserOperation memory op = _op(address(account), "", _lean(abi.encodeCall(app.run, ())));
         op.signature = _sig(aliceKey, entryPoint.getUserOpHash(op));
@@ -44,34 +44,34 @@ contract PersistenceTest is BootSetup {
     }
 
     function testBothRevertRetainsCodeKeysAndNonces() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(targets.lean()), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
         vm.expectCall(address(app), abi.encodeCall(app.fail, ()), 1);
         _receipt(_validated(change, _lean(abi.encodeCall(app.fail, ())), aliceKey), false);
         assertEq(_epoch(), 2);
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
         _assertSigners(LeanAccount(payable(address(account))), _list(bob));
     }
 
     function testApplicationOutOfGas() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(targets.lean()), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
         PackedUserOperation memory op = _validated(change, _lean(abi.encodeCall(app.exhaust, ())), aliceKey);
         op.accountGasLimits = bytes32((uint256(600000) << 128) | 100000);
         _authorize(op, change, aliceKey);
         vm.expectCall(address(app), abi.encodeCall(app.exhaust, ()), 1);
         _receipt(op, false);
         assertEq(_epoch(), 2);
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
         _assertSigners(LeanAccount(payable(address(account))), _list(bob));
     }
 
     function testUpdateOnlyReallySkipsExecution() public {
-        bytes memory change = _single(_implementation(address(targets.lean()), ""));
+        bytes memory change = _single(_implementation(address(implementation), ""));
         _receipt(_validated(change, "", aliceKey), true);
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
     }
 
     function testLeektBunkerActualInitializeExecuteAndRotate() public {
-        address target = address(targets.bunker());
+        address target = address(new BunkerAccount());
         bytes memory init = abi.encodeCall(BunkerAccount.initialize, (bob, address(0)));
         bytes memory change = BootloaderCalls.pair(0, _fresh(bob), target, init);
         bytes memory application =
@@ -100,15 +100,16 @@ contract PersistenceTest is BootSetup {
     }
 
     function testYoavActualInitializeExecuteAndRotate() public {
+        SimpleBunkerModeAccount yoav = new SimpleBunkerModeAccount(entryPoint);
         address[] memory owners = new address[](1);
         owners[0] = bob;
         bytes memory init = abi.encodeCall(SimpleBunkerModeAccount.initialize, owners);
-        bytes memory change = BootloaderCalls.pair(0, _fresh(bob), address(targets.yoav()), init);
+        bytes memory change = BootloaderCalls.pair(0, _fresh(bob), address(yoav), init);
         SimpleBunkerModeAccount wallet = SimpleBunkerModeAccount(payable(address(account)));
         bytes memory application = abi.encodeCall(wallet.rotateAndExecute, (bob, _calls(abi.encodeCall(app.fail, ()))));
         vm.expectCall(address(app), abi.encodeCall(app.fail, ()), 1);
         _receipt(_validated(change, application, aliceKey), false);
-        assertEq(_target(), address(targets.yoav()));
+        assertEq(_target(), address(yoav));
         assertEq(wallet.keys(bob), 1);
         address fresh = makeAddr("fresh");
         PackedUserOperation memory op = _op(

@@ -6,13 +6,15 @@ Given the same ordered initial signer configuration, a wallet should derive the 
 
 The address is shared. Authority evolves independently on each chain.
 
-The [Bootloader](src/Bootloader.sol) commits authorized signer and code changes before dispatching optional application calls. **If the application fails and the outer transaction settles, the updates and consumed authorization persist.** A failed mandatory update prevents application execution. Reverting the enclosing transaction unwinds everything.
+The [Bootloader](src/Bootloader.sol) accepts an authorized UUPS implementation address and exact setup bytes. **Adding another wallet requires no Bootloader code change, registration or factory deployment.** The wallet can be written after the user has received funds.
+
+For ERC-4337 validation updates and isolated actions, **if the application fails and the outer transaction settles, the update and consumed authorization persist.** A failed mandatory update prevents application execution. Reverting the enclosing transaction unwinds everything.
 
 [Derivation](#address-derivation) · [Updates](#separate-updates-and-credential-rules) · [ERC-4337](#erc-4337) · [Failure semantics](#bundles-and-rollback) · [Frames](#first-use-with-frames) · [Tests](#reproduce) · [Source reuse](#source-reuse-and-verification)
 
 ## Address derivation
 
-[Deploy.s.sol](script/Deploy.s.sol) deploys the same [destination registry](src/Destinations.sol) and [factory](src/BootloaderFactory.sol) with the deterministic deployer and zero salt on every chain. The registry address is the sole factory constructor argument. The factory creates the common verifiers and Bootloader in a fixed order. Each user gets an ERC-1967 proxy pointing directly at Bootloader, starting at update nonce zero.
+[Deploy.s.sol](script/Deploy.s.sol) deploys the [factory](src/BootloaderFactory.sol) with the deterministic deployer and zero salt on every chain. The factory takes no constructor arguments. It creates the common verification helpers and Bootloader in a fixed order. Each user gets an ERC-1967 proxy pointing directly at Bootloader, starting at update nonce zero. The optional ERC-7710 manager is deployed separately.
 
 Let `S0` be a nonempty ordered array of `(address verifier, bytes key)`. Identity includes verifier addresses, exact key bytes and order. A different order or verifier creates a different identity. The factory has no owner or per-user implementation setting.
 
@@ -22,7 +24,7 @@ creation   = ERC1967Proxy.creationCode || abi.encode(bootloader, init)
 account    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-`getAddress(S0)` computes this even if a verifier is unavailable. Deployment checks key formats and uniqueness. The chosen destination, transport, chain ID and subsequent signer list are absent from the per-account inputs. Chain ID **does** enter authorization. Cross-chain equality assumes the same deployment recipe and verifier semantics. Compiling a different registry, factory or proxy can change the address. The derivation formula is unchanged, but this build has new bytecode and a new test vector. A future ERC should publish frozen creation bytecode and test vectors.
+`getAddress(S0)` computes this even if a verifier is unavailable. Deployment checks key formats and uniqueness. The chosen destination, transport, chain ID and subsequent signer list are absent from the per-account inputs. Chain ID **does** enter authorization. Cross-chain equality assumes the same deployment recipe and verifier semantics. The factory creation bytecode includes Bootloader and the verification helpers. Changing that bytecode changes the deterministic factory address. This build keeps the derivation formula and updates the prototype vector. A future ERC should publish frozen creation bytecode and test vectors.
 
 ### Prototype vector
 
@@ -31,13 +33,12 @@ These are local test values for this build, with no claim of public deployment. 
 | Input or result | Value |
 | --- | --- |
 | Deterministic deployer | `0x4e59b44847b379578588920cA78FbF26c0B4956C` |
-| Destination registry | `0x9883E3200DC78d5fe8697545d12d096805D8e9b7` |
-| Factory init code hash including constructor argument | `0xf014375a9bcde057dcf91f954c7386717848a3d771ac1929996c521548201626` |
-| Factory | `0xe8dAd1666271B6AB05b92Ee058546a99BF79ff80` |
-| Bootloader | `0x4E40940BB2f4c42BBA195fc984C30A259AE41BB9` |
-| Single leanSPHINCS verifier | `0x14ad29cBd069A752b878AD6596c30B7e05A1c22c` |
+| Factory init code hash | `0x3833af6ec2c78511e4b84e46827b7e45ff2b6e59c4c3eb02699d2e6f00148cb1` |
+| Factory | `0x27C37cCd71B618cc3865f85bE355e84691dDA595` |
+| Bootloader | `0x7d6b9a6CFEB94E23a73cf609801DE8D722Ad99Df` |
+| Single leanSPHINCS verifier | `0xa2e7B9E4d9340d71a87815F9aBB23E9C66CEe546` |
 | Key for address calculation only | 36 repetitions of byte `0x11` |
-| Expected account | `0x9b074b2a7DEB46bF7d35FD97B99e8Fc98aC4f319` |
+| Expected account | `0xCE1084C800Cd98c2362ba5c25652E92AD98b6575` |
 
 ### What rotation means on another chain
 
@@ -79,7 +80,7 @@ bytes memory both = BootloaderCalls.pair(epoch, keys, destination, init);
 
 For first use, set `initCode = factoryAddress || abi.encodeCall(factory.createAccount, (initialSigners))`. [EndToEnd.t.sol](test/EndToEnd.t.sol) exercises deployment, rotation of an initial one-time key and a failed application in a single UserOperation. [BootSetup.sol](test/BootSetup.sol) constructs the first digest independently, before the account exists.
 
-For persistence, put the optional application in `userOp.callData` using the **destination** ABI. Use zero bytes for no application. Even an encoded empty batch causes dispatch, so Bootloader rejects it. The account parses the following versioned bytes in `userOp.signature`.
+For persistence, put only the optional application in `userOp.callData` using the **destination** ABI. Use zero bytes for no application. An encoded empty batch causes dispatch. Bootloader rejects empty batches in its own executor. The account parses the following versioned bytes in `userOp.signature`.
 
 ```text
 "BL01" || uint32_be(execution.length) || execution || currentSignerBundle
@@ -89,24 +90,30 @@ state = keccak256(abi.encode(currentImplementation, epoch, currentSigners))
 
 Use `validationUpdateHash(entryPoint.getUserOpHash(op), execution)` and [BootloaderCalls.validationSignature](src/BootloaderCalls.sol). The EntryPoint hash excludes the signature envelope. Every current signer signs a digest covering that hash and the exact execution bytes. EIP-712 uses name `Bootloader`, version `1`, current chain ID and proxy address. See the [exact type strings](src/Bootloader.sol) and [key-proof type](src/LeanAuth.sol).
 
-During validation the trusted v0.9 EntryPoint calls the proxy. Bootloader checks the current signatures, applies the signed updates, checks the destination and follow-up ABI, and returns validation data. No application executes in validation. A failure reverts the complete update. During execution EntryPoint sends only the original application calldata. The update cannot run a second time.
+During validation the trusted v0.9 EntryPoint calls the proxy. Bootloader checks the current signatures and applies the signed changes. It never dispatches the optional application during validation. If Bootloader stays active, it checks its own ERC-7821 batch. After a switch, it leaves the application bytes opaque and reserves four top-level selectors. The two updates and `executeUpdates` cannot repeat the transition. [ERC-4337’s `executeUserOp`](https://eips.ethereum.org/EIPS/eip-4337) would cause EntryPoint to rewrite the calldata. After validating the bundle, EntryPoint dispatches the original application bytes to the proxy, which now runs the selected code.
 
 For a standalone execution-phase update, place the encoded `executeUpdates` in `callData` and use Lean-framed signatures over `executionHash(userOpHash)` with reusable authorities. An application batch can also be the entire payload. Never rely on a self-call inside a reverting application batch to preserve an update. One-time authority and introducing one-time keys require the validation route in ERC-4337. A failed execution-phase update can consume EntryPoint's nonce and fees while leaving the account epoch unchanged.
 
-### Destination contract
+### What an implementation needs
 
-[Destinations.sol](src/Destinations.sol) creates an immutable set of reviewed contracts. The prototype rejects other implementation targets and setup calls. This deliberately restricts upgrades on every Bootloader route. A UUID alone cannot make arbitrary delegatecalled code safe in validation.
+The only target interface Bootloader queries is [ERC-1822](https://eips.ethereum.org/EIPS/eip-1822) `proxiableUUID()`. The returned value must be the [ERC-1967 implementation slot](https://eips.ethereum.org/EIPS/eip-1967#logic-contract-address), as in OpenZeppelin UUPS. The target must have code and differ from the proxy and current implementation. Bootloader writes that slot, delegatecalls the exact signed initializer if supplied, then checks the implementation, epoch and ordered Lean signer storage. A revert or mismatch cancels the whole transition.
 
-| Destination | Required setup | Follow-up in the same operation |
+**Signers are authorizing code with full access to the proxy.** A matching slot cannot establish initialization safety, signer policy or future upgradeability. Before signing, the wallet must check the code at the destination, its authorization policy, the complete setup and the follow-up. Empty setup means the destination can already use the account. Omitting required setup can leave an account uninitialized. The initializer must check its own proofs and reject invalid configuration by reverting. Only mandatory, validation-compatible setup is supported during ERC-4337 validation. Code that needs to run application calls during setup is unsupported on this path. Bootloader has no way to classify arbitrary delegatecall effects.
+
+### Integration examples
+
+These are [integration tests](test/Persistence.t.sol), with no on-chain list of destinations. [GenericUpgrade.t.sol](test/GenericUpgrade.t.sol) also demonstrates an independent UUPS contract with no signer getters and a custom application ABI.
+
+| Account | Setup chosen by the signing wallet | Follow-up in the same operation |
 | --- | --- | --- |
-| Bootloader or identical runtime including immutable dependencies | No initializer. Shares retirement and counter storage. | ERC-7821 `execute` in batch mode, or batch with opData equal to ASCII `APP1` |
-| [LeanAccount](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895) | No initializer. Only reusable keys may remain. | `execute(address,uint256,bytes)` or `executeBatch(Call[])` |
-| [leekt/BunkerAccount](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665) | Pair with a fresh one-time list and `initialize(address,address)`. One or two keys, unused second slot zero. | Same ERC-7821 batch as Bootloader |
-| [Yoav's SimpleBunkerModeAccount](https://github.com/yoavw/bunker_mode_account/tree/5a74bbea54e0e26a94560944faceb63568421fc3) | Pair with a fresh one-time list and `initialize(address[])`. | `rotateAndExecute(address,Call[])` with an installed key in the ignored first argument |
+| Bootloader | Retain current code or switch to compatible code sharing the epoch and retirement storage. | ERC-7821 `execute` with a nonempty batch, optionally encoded with empty opData |
+| [LeanAccount](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895) | No initializer. The existing Lean list must contain only reusable keys. | `execute(address,uint256,bytes)` or `executeBatch(Call[])` |
+| [leekt/BunkerAccount](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665) | Pair fresh one-time keys with `initialize(address,address)`. Use zero for an unused second key. | ERC-7821 `execute` in batch mode |
+| [Yoav’s SimpleBunkerModeAccount](https://github.com/yoavw/bunker_mode_account/tree/5a74bbea54e0e26a94560944faceb63568421fc3) | Pair fresh one-time keys with `initialize(address[])`. | `rotateAndExecute(address,Call[])` with an installed key in the ignored first argument |
 
-Both Bunker initializers must match the exact new list. **Choosing either Bunker intentionally changes the destination to independent rotating ECDSA authority.** The pre-switch N-of-N policy still authorizes the full transition. The first follow-up runs under that authorization. It does not run destination validation or rotate the new keys. Subsequent operations use the real destination's nonce, signature and rotation rules. Both destinations are tested through their next rotation. Multiple new keys enable any one key to act and discard any previous PQ requirement. There is no generic return migration. Unmodified Lean and Bunker code cannot enforce Bootloader's spent registry, and Bunker rotations leave the Lean list stale.
+The wallet must match the Bunker initializer to the exact new signer list. **Choosing either Bunker explicitly changes authority to independently rotating ECDSA keys.** Multiple keys allow any one to act and drop any prior PQ requirement. Every pre-switch signer still approves the pair. The first follow-up uses that approval and skips destination validation. Both Bunkers are tested through their next rotation. The pinned Lean and Bunker implementations do not enforce Bootloader’s spent-key history. Bunker rotations leave the Lean list stale. Future code must cooperate to retain epoch and retirement semantics.
 
-**leekt nonce constraint.** That account accepts a primary signer only at sequence zero on the EntryPoint nonce key derived from its address. Bootloader checks each incoming lane with `getNonce` and rejects a migration that would consume an incoming lane itself. EntryPoint updates the operation nonce after account validation. This check needs a deployed v0.9 EntryPoint. It also means the leekt handoff during validation requires direct bundle submission or a permissive mempool. [ERC-7562 OP-054](https://eips.ethereum.org/EIPS/eip-7562#contract-creation) forbids this `getNonce` call in standard public validation. Signed and SENDER handoffs can perform it outside ERC-4337 validation.
+**The leekt account requires a fresh nonce key.** Before signing, the [wallet example](test/UpdateAuthorization.t.sol) checks that each incoming key has sequence zero and the switch itself uses a different nonce key. Another operation can consume that sequence before inclusion. Bootloader never queries `EntryPoint.getNonce` during validation, avoiding that particular [ERC-7562 OP-054](https://eips.ethereum.org/EIPS/eip-7562) restriction. A destination that needs an atomic freshness check must provide one compatible with its transport. Public mempool acceptance remains unverified.
 
 ### Bundles and rollback
 
@@ -117,9 +124,11 @@ Both Bunker initializers must match the exact new list. **Choosing either Bunker
 | Later operation fails validation, manager hook reverts or outer transaction otherwise reverts | All changes in the reverted transaction roll back, including consumed authorizations. |
 | Direct signed or SENDER action reverts within its gas budget | The account emits `ApplicationResult(...,false)` and returns false. A caller that subsequently reverts undoes the update. |
 
-EntryPoint validates the entire bundle before execution. Bootloader permits at most one pending nonempty dispatch per account. It binds calldata to the active UserOp hash in transient storage and verifies `getCurrentUserOpHash()` when Bootloader executes. A pending call blocks another validation or update under Bootloader. An update with empty calldata leaves no pending call, so the next operation can validate against the new policy. If a reverting execution restores a marker, it expires at transaction end. The transient marker never replaces the durable epoch or spent keys.
+EntryPoint validates the entire bundle before execution. Bootloader permits at most one pending nonempty dispatch per account. A pending call blocks another validation or update under Bootloader. An update with empty calldata leaves no pending call, so the next operation can validate against the new policy. If a reverting execution restores a marker, it expires at transaction end. The transient marker never replaces the durable epoch or spent keys.
 
-The new implementation receives the original calldata. The two pinned Bunkers and Lean do not switch implementations during validation. A future destination supporting validation-time switching must honor the pending guard before switching and check the intended execution context. Bootloader cannot force arbitrary replacement code to cooperate. Signers must review calldata against the destination's real ABI. Self-targeting application calls are rejected.
+For implementations that cooperate with this guard, the proxy’s transient slot `keccak256("bootloader.storage.PendingExecution")` holds `keccak256(abi.encode(intendedImplementation, userOpHash, keccak256(callData)))`. Bootloader checks its own code address, EntryPoint’s `getCurrentUserOpHash()` and the exact calldata before consuming the marker. As the receiving implementation it checks its own batch rules again, since the preceding implementation treated the application bytes as opaque.
+
+The new implementation receives the original calldata. The two pinned Bunkers and Lean do not switch implementations during validation. A future destination supporting validation-time switching must honor the pending guard before switching and check the intended execution context. Bootloader cannot force arbitrary replacement code to cooperate. Bootloader rejects self-targets in its own batches and isolated actions. The destination enforces its own application rules.
 
 ## Other routes
 
@@ -155,7 +164,7 @@ forge build --sizes
 
 ## Source reuse and verification
 
-The reference pin is [leekt/BunkerAccount at 9d0fc01](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665). The submodule pins the upstream main commit used for this prototype.
+The reference pin is [leekt/BunkerAccount at 9d0fc01](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665). The submodule pins the source used for this prototype.
 
 | Upstream functions | Reuse |
 | --- | --- |

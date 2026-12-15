@@ -4,10 +4,10 @@ pragma solidity ^0.8.28;
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {BATCH_OPDATA_MODE} from "leekt/Constants.sol";
+import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
+import {BATCH_MODE, BATCH_OPDATA_MODE} from "leekt/Constants.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
-import {Destinations} from "../src/Destinations.sol";
 import {BootSetup} from "./BootSetup.sol";
 
 contract EndToEndTest is BootSetup {
@@ -40,7 +40,7 @@ contract EndToEndTest is BootSetup {
         proofs[1] = LeanSphincsSigner.sign(pq, proofHash, 0);
         _signed(_single(BootloaderCalls.signers(list, proofs)), aliceKey);
         _assertSigners(LeanAccount(payable(address(account))), list);
-        bytes memory change = _single(_implementation(address(targets.lean()), ""));
+        bytes memory change = _single(_implementation(address(implementation), ""));
         PackedUserOperation memory op = _validated(change, _lean(abi.encodeCall(app.fail, ())), aliceKey);
         _expectFailedOp("AA24 signature error");
         _handle(op);
@@ -48,7 +48,7 @@ contract EndToEndTest is BootSetup {
         op.signature = BootloaderCalls.validationSignature(change, _hybrid(aliceKey, pq, digest));
         _receipt(op, false);
         _assertSigners(LeanAccount(payable(address(account))), list);
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
         assertEq(_epoch(), 2);
     }
 
@@ -58,16 +58,35 @@ contract EndToEndTest is BootSetup {
             Bootloader.execute, (BATCH_OPDATA_MODE, abi.encode(_calls(abi.encodeCall(app.run, ())), change))
         );
         PackedUserOperation memory op = _validated(change, wrongMeta, aliceKey);
-        _expectValidationRevert(0, abi.encodeWithSelector(Destinations.InvalidApplication.selector));
+        _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidApplication.selector));
         _handle(op);
-        bytes memory upgrade = _single(_implementation(address(targets.lean()), ""));
-        bytes memory selfCall = abi.encodeWithSignature("execute(address,uint256,bytes)", address(account), 0, change);
-        op = _validated(upgrade, selfCall, aliceKey);
-        _expectValidationRevert(0, abi.encodeWithSelector(Destinations.InvalidApplication.selector));
+        bytes memory upgrade = _single(_implementation(address(implementation), ""));
+        // The application field cannot repeat the signed update after switching code.
+        op = _validated(upgrade, change, aliceKey);
+        _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidApplication.selector));
         _handle(op);
         assertEq(_epoch(), 0);
         assertEq(_target(), address(boot));
         assertEq(app.hits(), 0);
+    }
+
+    function testBootloaderBatchCannotHideSelfUpdateInEitherMode() public {
+        bytes memory change = _single(_fresh(bob));
+        BaseAccount.Call[] memory calls = _calls(_code());
+        // ERC-7821 also treats a zero target as this account.
+        calls[0].target = address(0);
+        bytes memory batch = abi.encodeCall(Bootloader.execute, (BATCH_MODE, abi.encode(calls)));
+        PackedUserOperation memory op = _validated(change, batch, aliceKey);
+        _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidApplication.selector));
+        _handle(op);
+        calls[0].target = address(account);
+        batch = abi.encodeCall(Bootloader.execute, (BATCH_OPDATA_MODE, abi.encode(calls, bytes(""))));
+        op = _validated(change, batch, aliceKey);
+        _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidApplication.selector));
+        _handle(op);
+        assertEq(_epoch(), 0);
+        assertEq(_target(), address(boot));
+        assertEq(entryPoint.getNonce(address(account), 0), 0);
     }
 
     function testFuzzTruncatedOrUnrecognizedEnvelopesNeverWrite(bytes memory suffix) public {

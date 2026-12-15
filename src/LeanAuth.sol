@@ -20,10 +20,12 @@ library LeanSetup {
         EcdsaVerifier ecdsa;
         LeanSphincsVerifier sphincs;
         LeanFrameAccount frames;
+        OneTimeVerifier oneTime;
     }
 
     function deploy() internal returns (Verifiers memory v) {
         v.ecdsa = new EcdsaVerifier();
+        v.oneTime = new OneTimeVerifier();
         v.sphincs = new LeanSphincsVerifier(ILeanSphincs(address(new LeanSphincs())));
         bytes memory code = FrameCode.LEAN_SPHINCS_PROOF;
         address proof;
@@ -66,12 +68,11 @@ abstract contract LeanAuth {
     error InvalidKeySet();
     error RotationRequired();
 
-    constructor(LeanSetup.Verifiers memory verifiers, OneTimeVerifier oneTime_) {
-        require(address(oneTime_).codehash == keccak256(type(OneTimeVerifier).runtimeCode), InvalidKeySet());
+    constructor(LeanSetup.Verifiers memory verifiers) {
         frameLogic = verifiers.frames;
         ecdsaVerifier = verifiers.ecdsa;
         leanSphincsVerifier = verifiers.sphincs;
-        oneTime = oneTime_;
+        oneTime = verifiers.oneTime;
     }
 
     function _layout() internal pure returns (LeanAccount.Layout storage state) {
@@ -101,7 +102,11 @@ abstract contract LeanAuth {
     }
 
     function authorityHash() public view returns (bytes32) {
-        return keccak256(abi.encode(ERC1967Utils.getImplementation(), updateNonce(), _layout().signers));
+        return _authorityHash(ERC1967Utils.getImplementation());
+    }
+
+    function _authorityHash(address implementation) internal view returns (bytes32) {
+        return keccak256(abi.encode(implementation, updateNonce(), _layout().signers));
     }
 
     function _typed(bytes32 message) internal view returns (bytes32) {

@@ -44,12 +44,12 @@ contract ActionsTest is BootSetup {
     }
 
     function testDirectSignedActionGasExhaustionAfterUpgrade() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(targets.lean()), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
         Bootloader.Action memory action = _action(abi.encodeCall(app.exhaust, ()));
         bytes memory sig = _permit(change, action, address(this), aliceKey);
         vm.expectCall(address(app), abi.encodeCall(app.exhaust, ()), 1);
         assertFalse(account.executeWithAction{gas: 600000}(change, address(this), action, DEADLINE, sig));
-        assertEq(_target(), address(targets.lean()));
+        assertEq(_target(), address(implementation));
         assertEq(_epoch(), 2);
         _assertSigners(LeanAccount(payable(address(account))), _list(bob));
     }

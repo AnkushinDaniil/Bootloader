@@ -16,7 +16,6 @@ import {LeanSetup} from "../src/LeanAuth.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
-import {Destinations} from "../src/Destinations.sol";
 
 contract Application {
     error Boom();
@@ -42,13 +41,11 @@ abstract contract BootSetup is Setup {
     uint256 internal bobKey;
     address internal bob;
 
-    Destinations internal targets;
     Application internal app;
     uint256 internal constant DEADLINE = type(uint48).max;
 
     function setUp() public virtual override {
-        targets = Destinations(deployCode("Destinations.sol:Destinations"));
-        deployer = BootloaderFactory(deployCode("BootloaderFactory.sol:BootloaderFactory", abi.encode(targets)));
+        deployer = BootloaderFactory(deployCode("BootloaderFactory.sol:BootloaderFactory"));
         app = new Application();
         boot = deployer.implementation();
         address ep = address(boot.entryPoint());
@@ -58,7 +55,7 @@ abstract contract BootSetup is Setup {
         assertEq(address(entryPoint.senderCreator()), deployer.senderCreator());
         ecdsaVerifier = boot.ecdsaVerifier();
         leanSphincsVerifier = boot.leanSphincsVerifier();
-        implementation = targets.lean();
+        implementation = new LeanAccount(entryPoint);
         factory = new LeanAccountFactory(implementation, ecdsaVerifier, leanSphincsVerifier);
         (alice, aliceKey) = makeAddrAndKey("alice");
         (bob, bobKey) = makeAddrAndKey("bob");
@@ -110,8 +107,8 @@ abstract contract BootSetup is Setup {
 
     function _compatible() internal returns (Bootloader) {
         LeanSetup.Verifiers memory v =
-            LeanSetup.Verifiers(boot.ecdsaVerifier(), boot.leanSphincsVerifier(), boot.frameLogic());
-        return Bootloader(payable(deployCode("Bootloader.sol:Bootloader", abi.encode(v, targets))));
+            LeanSetup.Verifiers(boot.ecdsaVerifier(), boot.leanSphincsVerifier(), boot.frameLogic(), boot.oneTime());
+        return Bootloader(payable(deployCode("Bootloader.sol:Bootloader", abi.encode(v))));
     }
 
     // Client calculations are independent of the account's hash helpers. The
@@ -155,7 +152,7 @@ abstract contract BootSetup is Setup {
 
     function _once(address owner) internal view returns (LeanAccount.Signer[] memory list) {
         list = _list(owner);
-        list[0].verifier = targets.oneTime();
+        list[0].verifier = boot.oneTime();
     }
 
     function _fresh(address owner) internal view returns (bytes memory) {
@@ -193,7 +190,7 @@ abstract contract BootSetup is Setup {
     }
 
     function _batch(bytes memory payload) internal view returns (bytes memory) {
-        return abi.encodeCall(Bootloader.execute, (BATCH_OPDATA_MODE, abi.encode(_calls(payload), hex"41505031")));
+        return abi.encodeCall(Bootloader.execute, (BATCH_OPDATA_MODE, abi.encode(_calls(payload), bytes(""))));
     }
 
     function _lean(bytes memory payload) internal view returns (bytes memory) {

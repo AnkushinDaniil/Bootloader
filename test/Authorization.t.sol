@@ -2,7 +2,6 @@
 pragma solidity ^0.8.28;
 
 import {BootSetup} from "./BootSetup.sol";
-import {Destinations} from "../src/Destinations.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {LeanAccount} from "lean/src/LeanAccount.sol";
@@ -158,24 +157,24 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testBadInitializationRevertsBothAndDoesNotConsumeNonce() public {
-        SimpleBunkerModeAccount bunker = targets.yoav();
+        SimpleBunkerModeAccount bunker = new SimpleBunkerModeAccount(entryPoint);
         bytes memory init = abi.encodeCall(bunker.initialize, new address[](0));
         bytes memory execution = BootloaderCalls.both(0, _once(bob), address(bunker), init);
         uint256 until = block.timestamp + 1;
         bytes memory sig = _sig(aliceKey, account.signedUpdateHash(execution, until));
-        vm.expectRevert(Destinations.InvalidInitialization.selector);
+        vm.expectRevert(SimpleBunkerModeAccount.NoInitialKeys.selector);
         account.executeWithSignature(execution, until, sig);
         assertEq(account.updateNonce(), 0);
         assertEq(_target(), address(boot));
         _assertSigners(LeanAccount(payable(address(account))), _list(alice));
         vm.startPrank(address(account));
-        vm.expectRevert();
-        account.updateImplementation(address(bunker), "");
-        vm.expectRevert(Destinations.UnsupportedDestination.selector);
+        vm.expectRevert(Bootloader.InvalidImplementation.selector);
+        account.updateImplementation(address(account), "");
+        vm.expectRevert(Bootloader.InvalidImplementation.selector);
         account.updateImplementation(bob, "");
-        vm.expectRevert(Destinations.UnsupportedDestination.selector);
+        vm.expectRevert(Bootloader.InvalidImplementation.selector);
         account.updateImplementation(address(boot), "");
-        vm.expectRevert();
+        vm.expectRevert(Bootloader.InvalidImplementation.selector);
         account.updateImplementation(address(ecdsaVerifier), "");
         vm.stopPrank();
         assertEq(account.updateNonce(), 0);
