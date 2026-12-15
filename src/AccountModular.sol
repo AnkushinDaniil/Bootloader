@@ -5,27 +5,35 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BootloaderFactory} from "../BootloaderFactory.sol";
-import {PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORT_EXECUTOR_SLOT, TRANSPORTS_SLOT} from "../Constants.sol";
-import {TransportSetup} from "./TransportAccount.sol";
+import {BootloaderFactory} from "./BootloaderFactory.sol";
+import {ATOMIC_BATCH_MODE, PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORTS_SLOT} from "./Constants.sol";
+import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {AccountUpdates} from "./AccountUpdates.sol";
+import {Signer} from "./auth/Signer.sol";
 
 /// @notice Runtime routing for trusted transport code. Modules run by delegatecall with full proxy privileges.
-contract AccountModular is TransportSetup, ReentrancyGuardTransient {
+contract AccountModular is AccountUpdates, IERC7821, ReentrancyGuardTransient {
     using TransientSlot for bytes32;
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
 
+    address private immutable FACTORY;
+
     /// @dev executor is the caller of execute, or zero for a module with no direct execute route.
     struct Transport {
         address module;
-        bytes32 codeHash;
+        bytes4[] selectors;
+        address executor;
+    }
+
+    struct ModuleRoutes {
         bytes4[] selectors;
         address executor;
     }
 
     /// @custom:storage-location erc7201:bootloader.storage.Transports
     struct Routes {
-        mapping(address => Transport) installed;
+        mapping(address => ModuleRoutes) installed;
         mapping(bytes4 => address) selector;
         mapping(address => address) executor;
     }
@@ -35,17 +43,64 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
     error ExecutorUnavailable(address caller);
     error PendingExecution();
 
-    event TransportInstalled(address indexed module, bytes32 codeHash, bytes4[] selectors, address indexed executor);
+    event TransportInstalled(address indexed module, bytes4[] selectors, address indexed executor);
     event TransportRemoved(address indexed module);
 
-    constructor(BootloaderFactory factory) TransportSetup(factory) {}
+    constructor(BootloaderFactory factory) {
+        FACTORY = address(factory);
+    }
+
+    modifier firstUse() {
+        require(_activation().value == 0 && updateNonce() == 0, AlreadyInitialized());
+        require(msg.sender == FACTORY, Unauthorized());
+        _;
+        _activation().value = _authorityAt(SELF, updateNonce() + 1);
+    }
+
+    /// @notice The factory's signed setup commits to every initial module, selector and executor.
+    function activate(bytes32 expectedSigner, Transport[] calldata initial) external firstUse {
+        require(expectedSigner == signerHash(), InvalidSetup());
+        _installAll(initial);
+    }
+
+    /// @notice A successor can sign the first operation after proving possession during setup.
+    function activateWithSigner(Signer calldata next, bytes calldata proof, Transport[] calldata initial)
+        external
+        firstUse
+    {
+        _replace(next, proof);
+        _installAll(initial);
+    }
+
+    function _installAll(Transport[] calldata initial) private {
+        for (uint256 i; i < initial.length; ++i) {
+            _install(initial[i]);
+        }
+    }
+
+    function initialAuthority() external view returns (bytes32) {
+        return _activation().value;
+    }
+
+    function implementation() external view returns (address) {
+        return ERC1967Utils.getImplementation();
+    }
+
+    function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
+        return mode == ATOMIC_BATCH_MODE;
+    }
 
     function _routes() private pure returns (Routes storage routes) {
         assembly ("memory-safe") { routes.slot := TRANSPORTS_SLOT }
     }
 
+    function _hasRoutes(ModuleRoutes storage config) private view returns (bool) {
+        return config.selectors.length != 0 || config.executor != address(0);
+    }
+
     function transport(address module) external view returns (Transport memory) {
-        return _routes().installed[module];
+        ModuleRoutes storage config = _routes().installed[module];
+        return Transport(_hasRoutes(config) ? module : address(0), config.selectors, config.executor);
     }
 
     function transportFor(bytes4 selector) external view returns (address) {
@@ -54,14 +109,6 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
 
     function executorFor(address caller) external view returns (address) {
         return _routes().executor[caller];
-    }
-
-    /// @notice The factory's signed setup commits to every initial module, selector and executor.
-    function activateWithTransports(bytes32 expectedSigner, Transport[] calldata initial) external firstUse {
-        require(expectedSigner == signerHash() && initial.length != 0, InvalidSetup());
-        for (uint256 i; i < initial.length; ++i) {
-            _install(initial[i]);
-        }
     }
 
     function _standaloneUpdate(bytes4 selector) internal pure override returns (bool) {
@@ -78,9 +125,9 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
     function _install(Transport calldata config) private {
         Routes storage routes = _routes();
         address module = config.module;
+        ModuleRoutes storage installed = routes.installed[module];
         require(
-            module != address(this) && module != SELF && module.code.length != 0 && module.codehash == config.codeHash
-                && routes.installed[module].module == address(0)
+            module != address(this) && module != SELF && module.code.length != 0 && !_hasRoutes(installed)
                 && (config.selectors.length != 0 || config.executor != address(0)),
             InvalidTransport()
         );
@@ -93,15 +140,16 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
             require(routes.executor[config.executor] == address(0), ExecutorUnavailable(config.executor));
             routes.executor[config.executor] = module;
         }
-        routes.installed[module] = config;
-        emit TransportInstalled(module, config.codeHash, config.selectors, config.executor);
+        installed.selectors = config.selectors;
+        installed.executor = config.executor;
+        emit TransportInstalled(module, config.selectors, config.executor);
     }
 
     /// @notice Remove using stored metadata, even if the module disappeared or its code changed.
     function removeTransport(address module) external onlySelf {
         Routes storage routes = _routes();
-        Transport storage config = routes.installed[module];
-        require(msg.data.length == 36 && module != address(0) && config.module == module, InvalidTransport());
+        ModuleRoutes storage config = routes.installed[module];
+        require(msg.data.length == 36 && _hasRoutes(config), InvalidTransport());
         for (uint256 i; i < config.selectors.length; ++i) {
             delete routes.selector[config.selectors[i]];
         }
@@ -115,19 +163,14 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
         require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
     }
 
-    /// @dev Select the implementation of TransportAccount.execute. It must still authenticate msg.sender.
+    /// @dev Route by caller. Each transport must still authenticate msg.sender.
     function execute(bytes32, bytes calldata) external payable {
-        address module = TRANSPORT_EXECUTOR_SLOT.asAddress().tload();
-        if (module != address(0)) {
-            require(msg.sender == address(this) && _reentrancyGuardEntered(), Unauthorized());
-        } else {
-            require(!_reentrancyGuardEntered(), Unauthorized());
-            if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
-                require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
-            }
-            module = _routes().executor[msg.sender];
-            require(module != address(0), Unauthorized());
+        require(!_reentrancyGuardEntered(), Unauthorized());
+        if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
+            require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
         }
+        address module = _routes().executor[msg.sender];
+        require(module != address(0), Unauthorized());
         _dispatch(module);
     }
 
@@ -144,8 +187,7 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
     }
 
     function _dispatch(address module) private returns (bytes memory) {
-        bytes32 expected = _routes().installed[module].codeHash;
-        require(expected != 0 && module.codehash == expected, InvalidTransport());
+        require(_hasRoutes(_routes().installed[module]) && module.code.length != 0, InvalidTransport());
         return Address.functionDelegateCall(module, msg.data);
     }
 
@@ -153,7 +195,7 @@ contract AccountModular is TransportSetup, ReentrancyGuardTransient {
     function _reserved(bytes4 s) private pure returns (bool) {
         return s == 0 || s == this.execute.selector || s == this.supportsExecutionMode.selector
             || s == this.activate.selector || s == this.activateWithSigner.selector
-            || s == this.initialAuthority.selector || s == this.activateWithTransports.selector
+            || s == this.initialAuthority.selector || s == this.implementation.selector
             || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
             || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.executeWithSignature.selector || s == this.updateImplementation.selector

@@ -3,17 +3,17 @@ pragma solidity ^0.8.28;
 
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {KEY_CONFIG_SLOT} from "../src/Constants.sol";
-import {AccountAuth} from "../src/AccountAuth.sol";
+import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
-import {Signer, SignerLib} from "../src/Signer.sol";
-import {Account4337} from "../src/transports/Account4337.sol";
-import {AccountSetup} from "./AccountSetup.sol";
+import {Signer, SignerLib} from "../src/auth/Signer.sol";
+import {AccountModular} from "../src/AccountModular.sol";
+import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 /// @dev Test-only alternative. Store the whole credential in one ABI-encoded bytes value.
-contract EncodedKeyAccount is Account4337 {
+contract EncodedKeyAccount is AccountModular {
     bytes32 private constant SLOT = keccak256("test.encodedKey");
 
-    constructor(BootloaderFactory factory) Account4337(factory) {}
+    constructor(BootloaderFactory factory) AccountModular(factory) {}
 
     function _signer() internal view override returns (Signer memory current) {
         bytes memory data = StorageSlot.getBytesSlot(SLOT).value;
@@ -34,7 +34,7 @@ contract EncodedKeyAccount is Account4337 {
 
 contract KeyConfigTest is AccountSetup {
     function testStorageChangePreservesSignerThenRotatesAndValidates() public {
-        _direct(address(only4337));
+        _direct(_aa());
         address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", abi.encode(issuer));
         bytes32 hash = account.signerHash();
         assertEq(address(uint160(uint256(vm.load(proxy, KEY_CONFIG_SLOT)))), address(ecdsaVerifier));
@@ -59,7 +59,7 @@ contract KeyConfigTest is AccountSetup {
     }
 
     function testChangingStorageWithoutImportingTheKeyReverts() public {
-        _direct(address(only4337));
+        _direct(_aa());
         address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", abi.encode(issuer));
         bytes memory execution = _single(1, _code(next, ""));
         bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(execution, DEADLINE));
@@ -67,7 +67,7 @@ contract KeyConfigTest is AccountSetup {
         account.executeWithSignature(execution, DEADLINE, approval);
         assertEq(account.updateNonce(), 1);
         assertEq(account.authorityHash(), account.initialAuthority());
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
         _receipt(_ordinary(), true);
     }
 }

@@ -4,8 +4,8 @@ pragma solidity ^0.8.28;
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {MIGRATE_TYPEHASH} from "./Constants.sol";
-import {AccountAuth, IAuthority} from "./AccountAuth.sol";
-import {Signer, SignerLib} from "./Signer.sol";
+import {AccountAuth, IAuthority} from "./auth/AccountAuth.sol";
+import {Signer, SignerLib} from "./auth/Signer.sol";
 
 /// @notice The proxy uses this code only during creation. Both calls are made by its factory.
 contract Bootloader is AccountAuth {

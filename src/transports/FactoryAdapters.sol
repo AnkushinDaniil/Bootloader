@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Signer} from "../Signer.sol";
+import {Signer} from "../auth/Signer.sol";
 import {BootloaderFactory} from "../BootloaderFactory.sol";
 
 /// @dev Neither adapter issues CREATE2 or verifies an approval. The caller is fixed at deployment.

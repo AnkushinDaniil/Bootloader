@@ -5,20 +5,21 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import {AccountModular} from "../src/AccountModular.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {Account4337} from "../src/transports/Account4337.sol";
-import {TransportAccount} from "../src/transports/TransportAccount.sol";
-import {AccountAuth} from "../src/AccountAuth.sol";
-import {Marker, AccountSetup} from "./AccountSetup.sol";
+import {Transport4337} from "../src/transports/Transport4337.sol";
+import {Transport} from "../src/transports/Transport.sol";
+import {AccountAuth} from "../src/auth/AccountAuth.sol";
+import {Marker, AccountSetup} from "./helpers/AccountSetup.sol";
 
 abstract contract ValidationSetup is AccountSetup {
     function setUp() public override {
         super.setUp();
-        _direct(address(only4337));
+        _direct(_aa());
     }
 
-    function _upgradeDual() internal view returns (bytes memory) {
-        return _single(1, _code(address(dual), ""));
+    function _upgrade() internal view returns (bytes memory) {
+        return _single(1, _code(nextImplementation, ""));
     }
 
     function _aa23(uint256 index, bytes memory reason) internal {
@@ -26,7 +27,7 @@ abstract contract ValidationSetup is AccountSetup {
     }
 
     function _unchanged() internal view {
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
         assertEq(account.authorityHash(), account.initialAuthority());
         assertEq(ep.getNonce(proxy, 0), 0);
         assertEq(marker.hits(), 0);
@@ -37,25 +38,25 @@ contract ValidationPersistenceTest is ValidationSetup {
     // Adapted from BunkerAccountEntryPointTest.test_executionRevertRetainsRotation_andBundleRevertRollsBack.
     function testImplementationChangeSurvivesRevertInNewCode() public {
         bytes memory fail = abi.encodeCall(marker.fail, ());
-        PackedUserOperation memory op = _update(_upgradeDual(), _app(fail), OWNER_KEY);
-        vm.expectCall(address(dual), op.callData, 1);
+        PackedUserOperation memory op = _update(_upgrade(), _app(fail), OWNER_KEY);
+        vm.expectCall(nextImplementation, op.callData, 1);
         vm.expectCall(address(marker), fail, 1);
         vm.expectEmit(true, true, false, true, EP);
         emit IEntryPoint.UserOperationRevertReason(
             ep.getUserOpHash(op), proxy, op.nonce, abi.encodeWithSelector(Marker.Failed.selector)
         );
         _receipt(op, false);
-        assertEq(_target(), address(dual));
+        assertEq(_target(), nextImplementation);
         assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
         assertEq(account.updateNonce(), 2);
     }
 
     function testApplicationOutOfGasStillCommitsMandatoryUpdate() public {
         bytes memory exhaust = abi.encodeCall(marker.exhaust, ());
-        PackedUserOperation memory op = _update(_upgradeDual(), _app(exhaust), OWNER_KEY);
+        PackedUserOperation memory op = _update(_upgrade(), _app(exhaust), OWNER_KEY);
         vm.expectCall(address(marker), exhaust, 1);
         _receipt(op, false);
-        assertEq(_target(), address(dual));
+        assertEq(_target(), nextImplementation);
         assertEq(account.updateNonce(), 2);
     }
 
@@ -69,55 +70,55 @@ contract ValidationPersistenceTest is ValidationSetup {
         vm.expectCall(address(marker), calls[1].callData, 1);
         _receipt(op, false);
         assertEq(marker.hits(), 0);
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
         assertEq(account.updateNonce(), 2);
         assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
     }
 
     function testPairedUpdatePersistsOnApplicationRevert() public {
         _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
-        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), ""));
+        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, ""));
         bytes memory fail = abi.encodeCall(marker.fail, ());
         PackedUserOperation memory op = _update(pair, _app(fail), OTHER_KEY);
         vm.expectCall(address(marker), fail, 1);
         _receipt(op, false);
         assertEq(account.updateNonce(), 4);
         assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
-        assertEq(_target(), address(dual));
+        assertEq(_target(), nextImplementation);
     }
 
     function testRevertingInitializerUnwindsSignerReplacement() public {
         _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 beforeUpdate = account.authorityHash();
         bytes memory init = _activate(_ecdsa(owner)); // Cannot activate twice.
-        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), init));
+        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, init));
         PackedUserOperation memory op = _update(pair, _mark(), OTHER_KEY);
         vm.expectCall(address(marker), abi.encodeCall(marker.mark, ()), 0);
         _aa23(0, abi.encodeWithSelector(AccountAuth.AlreadyInitialized.selector));
         _handle(op);
         assertEq(account.authorityHash(), beforeUpdate);
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
         assertEq(ep.getNonce(proxy, 0), 0);
         assertEq(marker.hits(), 0);
     }
 
     function testInitializerCannotChangeTheAgreedAuthority() public {
         // The nested update has a valid proof for the destination at epoch two.
-        bytes32 state = keccak256(abi.encode(address(dual), uint256(2), _ecdsa(owner)));
+        bytes32 state = keccak256(abi.encode(nextImplementation, uint256(2), _ecdsa(owner)));
         bytes memory init = _provenAt(other, OTHER_KEY, state);
-        PackedUserOperation memory op = _update(_single(1, _code(address(dual), init)), _mark(), OWNER_KEY);
+        PackedUserOperation memory op = _update(_single(1, _code(nextImplementation, init)), _mark(), OWNER_KEY);
         _aa23(0, abi.encodeWithSelector(AccountAuth.InvalidImplementation.selector));
         _handle(op);
         _unchanged();
     }
 
     function testInvalidProofOrChangedFollowupCannotExecute() public {
-        bytes memory pair = _pair(1, _proven(other, OWNER_KEY), _code(address(dual), ""));
+        bytes memory pair = _pair(1, _proven(other, OWNER_KEY), _code(nextImplementation, ""));
         PackedUserOperation memory op = _update(pair, _mark(), OWNER_KEY);
         _aa23(0, abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, uint256(0)));
         _handle(op);
         _unchanged();
-        op = _update(_upgradeDual(), "", OWNER_KEY);
+        op = _update(_upgrade(), "", OWNER_KEY);
         op.callData = _mark();
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
         _handle(op);
@@ -125,11 +126,11 @@ contract ValidationPersistenceTest is ValidationSetup {
     }
 
     function testUpdateOnlySkipsExecutionAndCannotReplay() public {
-        PackedUserOperation memory op = _update(_upgradeDual(), "", OWNER_KEY);
-        vm.expectCall(address(dual), abi.encodePacked(IERC7821.execute.selector), 0);
+        PackedUserOperation memory op = _update(_upgrade(), "", OWNER_KEY);
+        vm.expectCall(nextImplementation, abi.encodePacked(IERC7821.execute.selector), 0);
         _receipt(op, true);
         assertEq(account.updateNonce(), 2);
-        assertEq(_target(), address(dual));
+        assertEq(_target(), nextImplementation);
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA25 invalid account nonce"));
         _handle(op);
         op.nonce = 1;
@@ -139,33 +140,39 @@ contract ValidationPersistenceTest is ValidationSetup {
         assertEq(account.updateNonce(), 2);
     }
 
-    function testSharedBatchAbiDoesNotGrantEntryPointAccessAfterSwitch() public {
-        _switchWithoutEntryPoint(address(onlyFrames));
+    function testSameBatchAbiDoesNotGrantEntryPointAccessAfterRemoval() public {
+        _switchWithoutEntryPoint(_frames());
     }
 
-    function testDelegationReceiverAlsoRequiresEmptyUserOpCalldata() public {
-        _switchWithoutEntryPoint(_deploy("Account7710.sol:Account7710", abi.encode(issuer)));
+    function testDelegationAlsoRequiresEmptyCalldataWhenRemovingEntryPoint() public {
+        _switchWithoutEntryPoint(_delegation());
     }
 
-    function _switchWithoutEntryPoint(address next) private {
-        assertTrue(IERC7821(next).supportsExecutionMode(BASIC));
-        bytes memory change = _single(1, _code(next, ""));
+    function _switchWithoutEntryPoint(AccountModular.Transport memory remaining) private {
+        _manage(_install(remaining));
+        bytes32 beforeRemoval = account.authorityHash();
+        assertTrue(account.supportsExecutionMode(BASIC));
+        bytes memory change = _single(2, _remove(module4337));
         PackedUserOperation memory op = _update(change, _mark(), OWNER_KEY);
-        vm.expectCall(next, abi.encodePacked(Account4337.entryPoint.selector), 1);
         vm.expectCall(address(marker), abi.encodeCall(marker.mark, ()), 0);
-        _aa23(0, "");
+        _aa23(0, abi.encodeWithSelector(Transport.InvalidApplication.selector));
         _handle(op);
-        _unchanged();
+        assertEq(account.authorityHash(), beforeRemoval);
+        assertEq(account.executorFor(EP), module4337);
+        assertEq(ep.getNonce(proxy, 0), 0);
         _receipt(_update(change, "", OWNER_KEY), true);
-        assertEq(_target(), next);
+        assertEq(account.executorFor(EP), address(0));
+        assertEq(account.transportFor(remaining.selectors[0]), remaining.module);
+        assertEq(_target(), implementation);
+        assertEq(account.updateNonce(), 3);
     }
 }
 
 contract ValidationIsolationTest is ValidationSetup {
     function testSignedRelayAndValidationApprovalsAreNotInterchangeable() public {
-        bytes memory change = _upgradeDual();
+        bytes memory change = _upgrade();
         PackedUserOperation memory op = _op(proxy, "", "");
-        bytes32 validation = Account4337(payable(proxy)).validationUpdateHash(ep.getUserOpHash(op), change);
+        bytes32 validation = Transport4337(proxy).validationUpdateHash(ep.getUserOpHash(op), change);
         bytes memory validationSig = _sig(OWNER_KEY, validation);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
         account.executeWithSignature(change, DEADLINE, validationSig);
@@ -177,7 +184,7 @@ contract ValidationIsolationTest is ValidationSetup {
     }
 
     function testOnlyEntryPointMayDispatchAnAuthorizedCanonicalBatch() public {
-        Account4337 sender = Account4337(payable(proxy));
+        Transport4337 sender = Transport4337(proxy);
         PackedUserOperation memory op = _ordinary();
         bytes32 hash = ep.getUserOpHash(op);
         vm.expectRevert(AccountUpdates.Unauthorized.selector);
@@ -187,7 +194,7 @@ contract ValidationIsolationTest is ValidationSetup {
         sender.execute(BASIC, "");
         op.callData = bytes.concat(op.callData, hex"00");
         op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
-        _aa23(0, abi.encodeWithSelector(TransportAccount.InvalidApplication.selector));
+        _aa23(0, abi.encodeWithSelector(Transport.InvalidApplication.selector));
         _handle(op);
         _unchanged();
     }
@@ -198,7 +205,7 @@ contract ValidationIsolationTest is ValidationSetup {
     }
 
     function testPendingExecutionBlocksEvenASignedUpdateFromAnApplication() public {
-        bytes memory change = _upgradeDual();
+        bytes memory change = _upgrade();
         bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
         _expectPendingRevert(abi.encodeCall(this.relay, (change, approval)));
     }
@@ -207,7 +214,7 @@ contract ValidationIsolationTest is ValidationSetup {
         require(msg.sender == proxy);
         // Simulate an authenticated self-call while the real EntryPoint dispatch is pending.
         vm.prank(proxy);
-        account.migrate(address(dual), "");
+        account.migrate(nextImplementation, "");
     }
 
     function testPendingDispatchBlocksSelfMigration() public {
@@ -221,7 +228,7 @@ contract ValidationIsolationTest is ValidationSetup {
         op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
         vm.expectEmit(true, true, false, true, EP);
         emit IEntryPoint.UserOperationRevertReason(
-            ep.getUserOpHash(op), proxy, op.nonce, abi.encodeWithSelector(Account4337.PendingExecution.selector)
+            ep.getUserOpHash(op), proxy, op.nonce, abi.encodeWithSelector(AccountModular.PendingExecution.selector)
         );
         _receipt(op, false);
         assertEq(account.authorityHash(), account.initialAuthority());
@@ -231,27 +238,27 @@ contract ValidationIsolationTest is ValidationSetup {
         PackedUserOperation memory old = _ordinary();
         PackedUserOperation memory change = _op(proxy, "", "");
         change.nonce = 1;
-        _authorize(change, _upgradeDual(), OWNER_KEY);
-        _aa23(1, abi.encodeWithSelector(Account4337.PendingExecution.selector));
+        _authorize(change, _upgrade(), OWNER_KEY);
+        _aa23(1, abi.encodeWithSelector(AccountModular.PendingExecution.selector));
         _bundle(old, change);
         _unchanged();
     }
 
     function testPendingDispatchAfterSwitchBlocksAnotherAuthorizedSwitch() public {
-        PackedUserOperation memory pending = _update(_upgradeDual(), _mark(), OWNER_KEY);
+        PackedUserOperation memory pending = _update(_upgrade(), _mark(), OWNER_KEY);
         // Sign the second operation against the genuine post-switch state, then rewind.
         uint256 beforeSwitch = vm.snapshotState();
-        _signed(_upgradeDual(), OWNER_KEY);
+        _signed(_upgrade(), OWNER_KEY);
         PackedUserOperation memory next = _op(proxy, "", "");
         next.nonce = 1;
-        _authorize(next, _single(2, _code(address(onlyFrames), "")), OWNER_KEY);
+        _authorize(next, _single(2, _code(implementation, "")), OWNER_KEY);
         assertTrue(vm.revertToState(beforeSwitch));
-        _aa23(1, abi.encodeWithSelector(Account4337.PendingExecution.selector));
+        _aa23(1, abi.encodeWithSelector(AccountModular.PendingExecution.selector));
         _bundle(pending, next);
         _unchanged();
         // Only the absence of pending work changes. The exact same second approval succeeds.
-        _bundle(_update(_upgradeDual(), "", OWNER_KEY), next);
-        assertEq(_target(), address(onlyFrames));
+        _bundle(_update(_upgrade(), "", OWNER_KEY), next);
+        assertEq(_target(), implementation);
         assertEq(ep.getNonce(proxy, 0), 2);
         assertEq(account.updateNonce(), 3);
     }
@@ -259,7 +266,7 @@ contract ValidationIsolationTest is ValidationSetup {
     function testNextOperationUsesNewAuthorityAndLaterFailureRollsBackWholeBundle() public {
         _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 old = account.authorityHash();
-        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), ""));
+        bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, ""));
         PackedUserOperation memory first = _update(pair, "", OTHER_KEY);
         PackedUserOperation memory second = _op(proxy, "", _mark());
         second.nonce = 1;
@@ -267,10 +274,10 @@ contract ValidationIsolationTest is ValidationSetup {
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 1, "AA24 signature error"));
         _bundle(first, second);
         assertEq(ep.getNonce(proxy, 0), 0);
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
         assertEq(account.authorityHash(), old);
         assertEq(marker.hits(), 0);
-        bytes32 installed = keccak256(abi.encode(address(dual), uint256(4), _ecdsa(owner)));
+        bytes32 installed = keccak256(abi.encode(nextImplementation, uint256(4), _ecdsa(owner)));
         second.signature = _sig(OWNER_KEY, _executionHash(second, installed));
         _bundle(first, second);
         assertEq(account.authorityHash(), installed);

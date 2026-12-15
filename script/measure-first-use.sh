@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Replay signed fixed and modular first uses on a disposable local Cancun node.
+# Replay signed modular first uses on a disposable local Cancun node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -53,15 +53,15 @@ issuer=$(deploy_deterministic BootloaderFactory BootloaderFactory)
 [[ "$(cast to-checksum "$issuer")" == "$(jq -r .factory examples/vectors.json)" ]]
 core=$(cast call --rpc-url "$url" "$issuer" 'bootloader()(address)')
 [[ "$core" == "$(jq -r .bootloader examples/vectors.json)" ]]
-fixed=$(deploy_deterministic Account4337 Account4337 "$(cast abi-encode 'f(address)' "$issuer")")
+transport=$(deploy_deterministic Transport4337 Transport4337)
 modular=$(deploy_deterministic AccountModular AccountModular "$(cast abi-encode 'f(address)' "$issuer")")
-[[ "$(cast to-checksum "$fixed")" == "$(jq -r .only4337 examples/vectors.json)" ]]
+[[ "$(cast to-checksum "$transport")" == "$(jq -r .transport4337 examples/vectors.json)" ]]
 [[ "$(cast to-checksum "$modular")" == "$(jq -r .modular examples/vectors.json)" ]]
 deploy_deterministic FactoryAdapters Factory4337 "$(cast abi-encode 'f(address,address)' "$issuer" "$creator")" >/dev/null
 
 topic=$(cast keccak 'UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)')
 printf '%-27s %9s %9s %9s %10s %10s\n' Profile InitCode UserOp HandleOps TxGas EventGas
-for profile in ECDSA ModularECDSA LeanSphincs ModularLeanSphincs; do
+for profile in ECDSA LeanSphincs; do
   snapshot=$(anvil_rpc evm_snapshot | jq -r .)
   jq -r --arg test "test$profile()" '.[].test_results[$test].decoded_logs[]' "$work/tests.json" > "$work/fields"
   read_benchmark_field() { awk -v key="$1" '$1==key {print $NF}' "$work/fields"; }
@@ -77,7 +77,7 @@ for profile in ECDSA ModularECDSA LeanSphincs ModularLeanSphincs; do
   event=$(jq -er --arg topic "$topic" '.logs[] | select(.topics[0] == $topic) | .data' "$work/receipt")
   [[ "${event:129:1}" == 1 && $((16#${event:194:64})) == "$(read_benchmark_field UserOperationEvent)" ]]
   [[ "$(cast call --rpc-url "$url" "$marker" 'hits()(uint256)')" == 1 ]]
-  if [[ "$profile" == *ECDSA ]]; then
+  if [[ "$profile" == ECDSA ]]; then
     # EntryPoint itself reads the clock. Its children must not use the direct relay deadline path.
     anvil_rpc debug_traceTransaction "$hash" '{"disableMemory":true,"disableStack":true,"disableStorage":true}' |
       jq -e '[.structLogs[] | select(.depth > 1) | .op] as $ops |

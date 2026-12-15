@@ -5,10 +5,10 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {TransportAccount} from "../src/transports/TransportAccount.sol";
-import {Account4337} from "../src/transports/Account4337.sol";
-import {Marker} from "./AccountSetup.sol";
-import {FrameSetup} from "./FrameSetup.sol";
+import {Transport} from "../src/transports/Transport.sol";
+import {AccountModular} from "../src/AccountModular.sol";
+import {Marker} from "./helpers/AccountSetup.sol";
+import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 contract TransportExecutionTest is FrameSetup {
     function _rejectCaller(address caller) private {
@@ -19,23 +19,23 @@ contract TransportExecutionTest is FrameSetup {
     }
 
     function testSharedSelectorDoesNotGrantCallerAccess() public {
-        _direct(address(only4337));
+        _direct(_aa());
         _rejectCaller(owner);
         _rejectCaller(proxy);
         _rejectCaller(EP);
-        _signed(_single(1, _code(address(dual), "")), OWNER_KEY);
+        _manage(_install(_frames()));
         _rejectCaller(owner);
         _rejectCaller(FRAME_CALLER);
         _rejectCaller(EP);
-        _signed(_single(2, _code(address(onlyFrames), "")), OWNER_KEY);
+        _manage(_remove(module4337));
         _rejectCaller(owner);
         _rejectCaller(FRAME_CALLER);
         _rejectCaller(EP);
         assertEq(marker.hits(), 0);
     }
 
-    function testDualSelfCallCannotBypassPendingUserOp() public {
-        _direct(address(dual));
+    function testFramesSelfCallCannotBypassPendingUserOp() public {
+        _direct(_aa(), _frames());
         Execution[] memory calls = new Execution[](1);
         calls[0] = Execution(address(this), 0, abi.encodeCall(this.checkPendingCallers, ()));
         PackedUserOperation memory op = _op(proxy, "", abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(calls))));
@@ -55,11 +55,11 @@ contract TransportExecutionTest is FrameSetup {
         vm.prank(proxy);
         (bool ok, bytes memory reason) = proxy.call(batch);
         assertFalse(ok);
-        assertEq(reason, abi.encodeWithSelector(Account4337.PendingExecution.selector));
+        assertEq(reason, abi.encodeWithSelector(AccountModular.PendingExecution.selector));
     }
 
     function testFramesRejectsUnsupportedModesAndNoncanonicalBatches() public {
-        _direct(address(onlyFrames));
+        _direct(_frames());
         assertTrue(account.supportsExecutionMode(BASIC));
         bytes32 opData = hex"01000000000078210001";
         bytes32 nested = hex"01000000000078210002";
@@ -76,20 +76,20 @@ contract TransportExecutionTest is FrameSetup {
         _rejectBatch(abi.encodeCall(IERC7821.execute, (BASIC, bytes.concat(abi.encode(calls), hex"00"))));
         calls[1] = Execution(address(0), 0, "");
         _rejectBatch(abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(calls))));
-        calls[1] = Execution(proxy, 0, _code(address(dual), ""));
+        calls[1] = Execution(proxy, 0, _code(nextImplementation, ""));
         _rejectBatch(abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(calls))));
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), implementation);
     }
 
     function _rejectBatch(bytes memory batch) private {
         vm.prank(proxy);
         (bool ok, bytes memory reason) = proxy.call(batch);
         assertFalse(ok);
-        assertEq(reason, abi.encodeWithSelector(TransportAccount.InvalidApplication.selector));
+        assertEq(reason, abi.encodeWithSelector(Transport.InvalidApplication.selector));
     }
 
     function testFramesRevertsWholeBatchAndKeepsProtocolNonce() public {
-        _direct(address(onlyFrames));
+        _direct(_frames());
         Execution[] memory calls = new Execution[](2);
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         calls[1] = Execution(address(marker), 0, abi.encodeCall(marker.fail, ()));

@@ -2,24 +2,16 @@
 pragma solidity ^0.8.28;
 
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
-import {
-    ACTIVATION_SLOT,
-    UPDATE_NONCE_SLOT,
-    EIP712_PREFIX,
-    DOMAIN_TYPEHASH,
-    NAME_HASH,
-    VERSION_HASH
-} from "./Constants.sol";
+import {ACTIVATION_SLOT, UPDATE_NONCE_SLOT} from "../Constants.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {KeyConfig} from "./KeyConfig.sol";
-import {SignerLib} from "./Signer.sol";
 
 interface IAuthority {
     function authorityHash() external view returns (bytes32);
 }
 
-/// @dev Common state and approval encoding. The active verifier is always read from the proxy.
+/// @dev Shared proxy state, authority hash and implementation checks.
 abstract contract AccountAuth is KeyConfig {
     address internal immutable SELF = address(this);
     error AlreadyInitialized();
@@ -44,16 +36,5 @@ abstract contract AccountAuth is KeyConfig {
 
     function _authorityHash() internal view returns (bytes32) {
         return _authorityAt(ERC1967Utils.getImplementation(), _nonce().value);
-    }
-
-    function _typed(bytes32 message) internal view returns (bytes32) {
-        bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this)));
-        return keccak256(abi.encodePacked(EIP712_PREFIX, domain, message));
-    }
-
-    /// @dev Preserve the wallet wire format with exactly one length-prefixed signature.
-    function _valid(bytes32 digest, bytes calldata signature) internal view returns (bool) {
-        return signature.length >= 2 && uint16(bytes2(signature[:2])) == signature.length - 2
-            && SignerLib.verify(_signer(), digest, signature[2:]);
     }
 }

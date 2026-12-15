@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {AccountAuth} from "../src/AccountAuth.sol";
-import {Signer} from "../src/Signer.sol";
+import {AccountAuth} from "../src/auth/AccountAuth.sol";
+import {Signer} from "../src/auth/Signer.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
-import {AccountSetup} from "./AccountSetup.sol";
+import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 contract DeploymentTest is AccountSetup {
     function _empty() private view {
@@ -21,23 +20,19 @@ contract DeploymentTest is AccountSetup {
         assertEq(marker.hits(), 0);
     }
 
-    function testFrozenFactoryAndSignerVectors() public view {
-        // Independent ethers CREATE/CREATE2 calculation. The original fixture is pinned at 22cc120f.
-        assertEq(
-            keccak256(vm.getCode("BootloaderFactory.sol:BootloaderFactory")),
-            0x550799b8b8ded897e8968b7a8dc0761b37107ec0037eeae528e4231b92c6ea82
-        );
+    function testDeterministicDeploymentVectors() public view {
+        // Independently computed with ethers for examples/vectors.json.
         assertEq(address(issuer), 0x125542Ddcc3dA94Bf59D76cf1184A12F50616cFb);
+        assertEq(implementation, 0xB1E6Bf5aDf23489ce81E5ef9264dF9d0F1F5b4E1);
+        assertEq(module4337, 0xA43C8F82707fE7284ea8d504112ecda20A34Aeaf);
+        assertEq(moduleFrames, 0x65340247CCFD5b4d350d7f09928ab0b127aCd84C);
+        assertEq(address(claims), 0xA67c9E6074dCBa2064138E7F0fA954B5De0A1BFd);
         assertEq(address(core), 0x7125Ba47975E096DD794582AD375598d95bF58E8);
         assertEq(address(ecdsaVerifier), 0x2d2ABc8a36110D6fF80C1574143A31350F831e73);
         assertEq(address(sphincsVerifier), 0xc926c2a8ca99dC037e3664e25018b3E6fe7c5A13);
         assertEq(proxy, 0x15F278142BF725A5586ba218f7B2c0fD9e6230b8);
-        Signer memory pq = Signer(
-            IERC7913SignatureVerifier(0x6b2d75503CE9eFFD23ae138264ae6432FAB0EA75),
-            hex"111111111111111111111111111111111111111111111111111111111111111111111111"
-        );
-        assertEq(issuer.getAddress(pq), 0x3CD11cAefB9bA10256E1961d6bd51e89F231D9D1);
-        pq.verifier = sphincsVerifier;
+        Signer memory pq =
+            Signer(sphincsVerifier, hex"111111111111111111111111111111111111111111111111111111111111111111111111");
         assertEq(issuer.getAddress(pq), 0xcCDa5a90Caade400713105500A5Ae89acbe0C0d3);
     }
 
@@ -47,7 +42,6 @@ contract DeploymentTest is AccountSetup {
             vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"),
             abi.encode(address(core), abi.encodeCall(Bootloader.setSigner, initial))
         );
-        assertEq(keccak256(init), 0xb544a8656af1d4416bca5f5e7855c2ceae6bb17d16cb1420fba51e494198cbdb);
         assertEq(proxy, vm.computeCreate2Address(0, keccak256(init), address(issuer)));
         assertNotEq(proxy, issuer.getAddress(_ecdsa(other)));
         assertNotEq(proxy, issuer.getAddress(Signer(sphincsVerifier, abi.encodePacked(owner))));
@@ -57,14 +51,14 @@ contract DeploymentTest is AccountSetup {
 
     function testOnlyIssuerCreatesAndOnlySenderStorageChangesOnBothRoutes() public {
         uint256 before = vm.snapshotState();
-        _traceInstallation(adapter4337, address(ep.senderCreator()), address(only4337));
+        _traceInstallation(adapter4337, address(ep.senderCreator()), _setup(_one(_aa())));
         assertTrue(vm.revertToState(before));
-        _traceInstallation(adapterFrames, FRAME_CALLER, address(onlyFrames));
+        _traceInstallation(adapterFrames, FRAME_CALLER, _setup(_one(_frames())));
     }
 
-    function _traceInstallation(FactoryAdapter adapter, address caller, address target) private {
+    function _traceInstallation(FactoryAdapter adapter, address caller, bytes memory setup) private {
         Signer memory initial = _ecdsa(owner);
-        bytes memory setup = _activate(initial);
+        address target = implementation;
         bytes memory signature = _approval(address(adapter), target, setup);
         bytes memory setupCall = abi.encodeCall(Bootloader.setSigner, initial);
         bytes memory migrateCall = abi.encodeCall(Bootloader.migrate, (address(adapter), target, setup, signature));
@@ -96,7 +90,7 @@ contract DeploymentTest is AccountSetup {
 
     function testAdaptersAreRestrictedAndCannotSubstituteForEachOther() public {
         Signer memory initial = _ecdsa(owner);
-        address target = address(only4337);
+        address target = implementation;
         bytes memory setup = _activate(initial);
         bytes memory signature = _approval(address(adapter4337), target, setup);
         address creator = address(ep.senderCreator());
@@ -118,7 +112,7 @@ contract DeploymentTest is AccountSetup {
 
     function testProxyAuthenticatesSignerDestinationInitBytesChainAndRelay() public {
         Signer memory initial = _ecdsa(owner);
-        address target = address(only4337);
+        address target = implementation;
         bytes memory setup = _activate(initial);
         bytes memory approval = _approval(address(this), target, setup);
         bytes memory wrongKey = _sig(OTHER_KEY, _installationHash(address(this), initial, target, setup));
@@ -128,7 +122,7 @@ contract DeploymentTest is AccountSetup {
         vm.expectRevert(Bootloader.InvalidSignature.selector);
         issuer.createAndMigrate(initial, target, setup, wrongKey);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAndMigrate(initial, address(dual), setup, approval);
+        issuer.createAndMigrate(initial, nextImplementation, setup, approval);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
         issuer.createAndMigrate(initial, target, changedInit, approval);
         vm.prank(other);
@@ -149,42 +143,43 @@ contract DeploymentTest is AccountSetup {
     }
 
     function testMissingWrongOrRevertingSetupRollsBackCreation() public {
-        _rejectSetup(address(only4337), "", Bootloader.InvalidSetup.selector);
-        _rejectSetup(address(only4337), _activate(_ecdsa(other)), AccountUpdates.InvalidSetup.selector);
+        _rejectSetup(implementation, "", Bootloader.InvalidSetup.selector);
+        _rejectSetup(implementation, _activate(_ecdsa(other)), AccountUpdates.InvalidSetup.selector);
         _rejectSetup(address(core), _activate(_ecdsa(owner)), AccountAuth.InvalidImplementation.selector);
-        _rejectSetup(address(only4337), _keys(_ecdsa(owner)), AccountUpdates.Unauthorized.selector);
-        _rejectSetup(address(only4337), _mark(), AccountUpdates.Unauthorized.selector);
-        _direct(address(only4337));
+        _rejectSetup(implementation, _keys(_ecdsa(owner)), AccountUpdates.Unauthorized.selector);
+        _rejectSetup(implementation, _mark(), AccountUpdates.Unauthorized.selector);
+        _direct(_aa());
     }
 
     function testOnlyFactoryCanDeliverSetupAndMigration() public {
         Signer memory initial = _ecdsa(owner);
         bytes memory initData = _activate(initial);
-        bytes memory approval = _approval(address(this), address(only4337), initData);
+        bytes memory approval = _approval(address(this), implementation, initData);
         vm.expectRevert(Bootloader.Unauthorized.selector);
         core.setSigner(initial);
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        core.migrate(address(this), address(only4337), initData, approval);
+        core.migrate(address(this), implementation, initData, approval);
         _empty();
     }
 
     function testInstalledCodeIsIndependentOfTheBootloader() public {
-        _direct(address(only4337));
+        _direct(_aa());
         vm.etch(address(core), "");
-        _receipt(_update(_single(1, _code(address(dual), "")), "", OWNER_KEY), true);
-        _signed(_single(2, _code(address(onlyFrames), "")), OWNER_KEY);
-        assertEq(_target(), address(onlyFrames));
+        _receipt(_update(_single(1, _code(nextImplementation, "")), "", OWNER_KEY), true);
+        _manage(_install(_frames()));
+        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(_target(), nextImplementation);
         assertEq(account.updateNonce(), 3);
     }
 
     function testNeitherReplayNorNewSetupResetsAnExistingAccount() public {
         Signer memory initial = _ecdsa(owner);
-        address target = address(only4337);
+        address target = implementation;
         bytes memory setup = _activate(initial);
         bytes memory approval = _approval(address(this), target, setup);
         assertEq(issuer.createAndMigrate(initial, target, setup, approval), proxy);
         bytes32 original = account.initialAuthority();
-        _signed(_single(1, _code(address(dual), "")), OWNER_KEY);
+        _signed(_single(1, _code(nextImplementation, "")), OWNER_KEY);
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
         issuer.createAndMigrate(initial, target, setup, approval);
         bytes memory aa = _approval(address(adapter4337), target, setup);
@@ -197,8 +192,8 @@ contract DeploymentTest is AccountSetup {
         adapterFrames.createAccount(initial, target, setup, frames);
         vm.prank(proxy);
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
-        account.activate(keccak256(abi.encode(initial)));
-        assertEq(_target(), address(dual));
+        account.activate(keccak256(abi.encode(initial)), _one(_aa()));
+        assertEq(_target(), nextImplementation);
         assertEq(account.initialAuthority(), original);
         assertEq(account.updateNonce(), 2);
     }
@@ -206,13 +201,13 @@ contract DeploymentTest is AccountSetup {
     function testEntryPointRollsBackBadSetupAndBadSecondApproval() public {
         Signer memory initial = _ecdsa(owner);
         bytes memory invalid = _activate(_ecdsa(other));
-        bytes memory signature = _approval(address(adapter4337), address(only4337), invalid);
+        bytes memory signature = _approval(address(adapter4337), implementation, invalid);
         bytes memory initCode = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), invalid, signature))
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, implementation, invalid, signature))
         );
         PackedUserOperation memory bad = _op(proxy, initCode, _mark());
-        bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), initial));
+        bytes32 state = keccak256(abi.encode(implementation, uint256(1), initial));
         bad.signature = _sig(OWNER_KEY, _executionHash(bad, state));
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA13 initCode failed or OOG"));
         _handle(bad);
@@ -227,14 +222,14 @@ contract DeploymentTest is AccountSetup {
     function testInitCodeCannotBeUsedToResetWithFreshUserOpNonce() public {
         PackedUserOperation memory first = _firstOp();
         _receipt(first, true);
-        _signed(_single(1, _code(address(dual), "")), OWNER_KEY);
+        _signed(_single(1, _code(nextImplementation, "")), OWNER_KEY);
         // v0.9 skips initCode for a deployed sender. Its current authority still has to sign.
         first.nonce = 1;
         bytes32 oldState = account.initialAuthority();
         first.signature = _sig(OWNER_KEY, _executionHash(first, oldState));
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
         _handle(first);
-        assertEq(_target(), address(dual));
+        assertEq(_target(), nextImplementation);
         assertEq(account.updateNonce(), 2);
         assertEq(ep.getNonce(proxy, 0), 1);
         assertEq(marker.hits(), 1);

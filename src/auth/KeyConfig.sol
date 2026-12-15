@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {KEY_CONFIG_SLOT} from "./Constants.sol";
+import {KEY_CONFIG_SLOT} from "../Constants.sol";
+import {SignerAuth} from "./SignerAuth.sol";
 import {Signer} from "./Signer.sol";
 
 /// @dev The initial key store. A replacement implementation can override both accessors
 /// and move the pair in its authenticated initializer. No configurable delegatecall target.
-abstract contract KeyConfig {
+abstract contract KeyConfig is SignerAuth {
     /// @custom:storage-location erc7201:bootloader.storage.KeyConfig
     struct Layout {
         Signer current;
@@ -16,7 +17,7 @@ abstract contract KeyConfig {
         assembly ("memory-safe") { config.slot := KEY_CONFIG_SLOT }
     }
 
-    function _signer() internal view virtual returns (Signer memory) {
+    function _signer() internal view virtual override returns (Signer memory) {
         return _keyConfig().current;
     }
 

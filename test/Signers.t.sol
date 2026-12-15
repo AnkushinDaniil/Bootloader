@@ -4,11 +4,11 @@ pragma solidity ^0.8.28;
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {Bootloader} from "../src/Bootloader.sol";
-import {Signer, SignerLib} from "../src/Signer.sol";
+import {Signer, SignerLib} from "../src/auth/Signer.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {TransportAccount, TransportSetup} from "../src/transports/TransportAccount.sol";
-import {AccountSetup} from "./AccountSetup.sol";
-import {StandardOnly} from "./StandardOnly.sol";
+import {AccountModular} from "../src/AccountModular.sol";
+import {AccountSetup} from "./helpers/AccountSetup.sol";
+import {StandardOnly} from "./helpers/StandardOnly.sol";
 
 contract SignerInstallationTest is AccountSetup {
     function _customSignature(bytes memory key, bytes32 digest) private pure returns (bytes memory) {
@@ -18,10 +18,10 @@ contract SignerInstallationTest is AccountSetup {
     function testOnlyOneVerifierCallWithTheExactOpaqueKeyAndRawSignature() public {
         Signer memory initial = Signer(new StandardOnly(), hex"abcd000001");
         bytes memory setup = _activate(initial);
-        bytes32 digest = _installationHash(address(this), initial, address(only4337), setup);
+        bytes32 digest = _installationHash(address(this), initial, implementation, setup);
         bytes memory raw = _customSignature(initial.key, digest);
         vm.startStateDiffRecording();
-        address deployed = issuer.createAndMigrate(initial, address(only4337), setup, _pack(raw));
+        address deployed = issuer.createAndMigrate(initial, implementation, setup, _pack(raw));
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         uint256 calls;
         for (uint256 i; i < trace.length; ++i) {
@@ -33,21 +33,21 @@ contract SignerInstallationTest is AccountSetup {
         }
         assertEq(calls, 1);
         assertEq(deployed, issuer.getAddress(initial));
-        Signer memory actual = TransportAccount(payable(deployed)).signer();
+        Signer memory actual = AccountModular(payable(deployed)).signer();
         assertEq(address(actual.verifier), address(initial.verifier));
         assertEq(actual.key, initial.key);
     }
 
     function testSameImplementationReadsEachProxysOwnVerifierAndKey() public {
-        _direct(address(only4337));
+        _direct();
         Signer memory custom = Signer(new StandardOnly(), abi.encodePacked(owner));
         bytes memory setup = _activate(custom);
-        bytes32 digest = _installationHash(address(this), custom, address(only4337), setup);
+        bytes32 digest = _installationHash(address(this), custom, implementation, setup);
         address second =
-            issuer.createAndMigrate(custom, address(only4337), setup, _pack(_customSignature(custom.key, digest)));
+            issuer.createAndMigrate(custom, implementation, setup, _pack(_customSignature(custom.key, digest)));
         assertNotEq(second, proxy);
-        TransportAccount customAccount = TransportAccount(payable(second));
-        bytes memory change = _single(1, _code(address(dual), ""));
+        AccountModular customAccount = AccountModular(payable(second));
+        bytes memory change = _single(1, _code(nextImplementation, ""));
         bytes memory approval = _pack(_customSignature(custom.key, customAccount.signedUpdateHash(change, DEADLINE)));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
         account.executeWithSignature(change, DEADLINE, approval);
@@ -61,15 +61,15 @@ contract SignerInstallationTest is AccountSetup {
     function testMigrationRequiresERC7913Magic() public {
         Signer memory initial = _ecdsa(owner);
         bytes memory initData = _activate(initial);
-        bytes memory approval = _approval(address(this), address(only4337), initData);
+        bytes memory approval = _approval(address(this), implementation, initData);
         for (uint256 i; i < 4; ++i) {
             _invalidResponse(address(ecdsaVerifier), i);
             vm.expectRevert(Bootloader.InvalidSignature.selector);
-            issuer.createAndMigrate(initial, address(only4337), initData, approval);
+            issuer.createAndMigrate(initial, implementation, initData, approval);
             assertEq(proxy.code.length, 0);
             vm.clearMockedCalls();
         }
-        assertEq(issuer.createAndMigrate(initial, address(only4337), initData, approval), proxy);
+        assertEq(issuer.createAndMigrate(initial, implementation, initData, approval), proxy);
     }
 
     function _invalidResponse(address verifier, uint256 index) private {
@@ -81,7 +81,7 @@ contract SignerInstallationTest is AccountSetup {
     }
 
     function testRotationReplacesTheEntirePairAndRequiresVerifierMagic() public {
-        _direct(address(dual));
+        _direct();
         Signer memory next = Signer(new StandardOnly(), new bytes(65));
         bytes[] memory proofs = new bytes[](1);
         bytes32 nextHash = keccak256(abi.encode(next));
@@ -117,23 +117,23 @@ contract SignerInstallationTest is AccountSetup {
     function _invalid(Signer memory initial, bytes memory reason) private {
         address predicted = issuer.getAddress(initial);
         bytes memory setup = _activate(initial);
-        bytes memory approval = _sig(OWNER_KEY, _installationHash(address(this), initial, address(only4337), setup));
+        bytes memory approval = _sig(OWNER_KEY, _installationHash(address(this), initial, implementation, setup));
         vm.expectRevert(reason);
-        issuer.createAndMigrate(initial, address(only4337), setup, approval);
+        issuer.createAndMigrate(initial, implementation, setup, approval);
         assertEq(predicted.code.length, 0);
     }
 
     function testCannotInstallTwoFramedSignatures() public {
         Signer memory initial = _ecdsa(owner);
         bytes memory setup = _activate(initial);
-        bytes memory sig = _approval(address(this), address(dual), setup);
+        bytes memory sig = _approval(address(this), implementation, setup);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAndMigrate(initial, address(dual), setup, bytes.concat(sig, sig));
+        issuer.createAndMigrate(initial, implementation, setup, bytes.concat(sig, sig));
         assertEq(proxy.code.length, 0);
     }
 
     function testUpdateSelectorRequiresExactlyOneCredential() public {
-        _direct(address(dual));
+        _direct();
         Signer[] memory two = new Signer[](2);
         two[0] = _ecdsa(owner);
         two[1] = _ecdsa(other);
@@ -153,10 +153,10 @@ contract SignerInstallationTest is AccountSetup {
 
     function testMissingSuccessorProofUnwindsFirstUse() public {
         Signer memory initial = _ecdsa(other);
-        bytes memory initData = abi.encodeCall(TransportSetup.activateWithSigner, (_ecdsa(owner), ""));
-        bytes memory approval = _sig(OTHER_KEY, _installationHash(address(this), initial, address(dual), initData));
+        bytes memory initData = abi.encodeCall(AccountModular.activateWithSigner, (_ecdsa(owner), "", _one(_aa())));
+        bytes memory approval = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, initData));
         vm.expectRevert(abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, 0));
-        issuer.createAndMigrate(initial, address(dual), initData, approval);
+        issuer.createAndMigrate(initial, implementation, initData, approval);
         address predicted = issuer.getAddress(initial);
         assertEq(predicted.code.length, 0);
         assertEq(vm.getNonce(predicted), 0);

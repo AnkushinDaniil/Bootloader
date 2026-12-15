@@ -2,14 +2,14 @@
 pragma solidity ^0.8.28;
 
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
-import {FrameModel} from "./FrameModel.sol";
-import {StandardOnly} from "./StandardOnly.sol";
-import {Signer} from "../src/Signer.sol";
+import {FrameModel} from "./helpers/FrameModel.sol";
+import {StandardOnly} from "./helpers/StandardOnly.sol";
+import {Signer} from "../src/auth/Signer.sol";
 import {FrameClaims} from "../src/transports/frames/FrameClaims.sol";
 import {FrameConstants as Frames} from "../src/Constants.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {FramesSupport} from "../src/transports/AccountFrames.sol";
-import {FrameSetup} from "./FrameSetup.sol";
+import {TransportFrames} from "../src/transports/frames/TransportFrames.sol";
+import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 contract CrossChainDeploymentTest is FrameSetup {
     // Each route gets an independent deployment from the same clean snapshot.
@@ -26,7 +26,9 @@ contract CrossChainDeploymentTest is FrameSetup {
         bytes32 expectedSigner = keccak256(abi.encode(_ecdsa(owner)));
         assertEq(address(claims), address(0));
         _receipt(_firstOp(), true);
-        assertEq(_target(), address(only4337));
+        assertEq(_target(), implementation);
+        assertEq(account.executorFor(EP), module4337);
+        assertEq(account.executorFor(proxy), address(0));
         assertEq(account.signerHash(), expectedSigner);
         assertEq(account.updateNonce(), 1);
 
@@ -41,13 +43,15 @@ contract CrossChainDeploymentTest is FrameSetup {
         assertEq(address(core), boot);
         assertEq(proxy.code.length, 0);
         bytes memory read = abi.encodeCall(AccountUpdates.signerHash, ());
-        Request memory request = _request(_deployment(address(onlyFrames)), read, OWNER_KEY);
+        Request memory request = _request(_deployment(), read, OWNER_KEY);
         assertEq(request.nonce, 0);
         vm.expectCall(claims.frameHelper(), abi.encodePacked(Frames.FRAMEPARAM, Frames.ALLOWED_SCOPE, uint256(2)), 1);
         (bool success, bytes memory result) = this.processFrame(request);
         assertTrue(success);
         assertEq(abi.decode(result, (bytes32)), expectedSigner);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), implementation);
+        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.executorFor(EP), address(0));
         assertEq(account.initialAuthority(), request.authority);
         assertEq(account.authorityHash(), request.authority);
         assertEq(account.updateNonce(), 1);
@@ -61,7 +65,7 @@ contract CrossChainDeploymentTest is FrameSetup {
         _setupFrames();
         assertEq(proxy, predicted);
         assertEq(address(issuer), deployer);
-        _direct(address(onlyFrames));
+        _direct(_frames());
         assertEq(account.signerHash(), expectedSigner);
         assertEq(account.updateNonce(), 1);
         assertEq(EP.code.length, 0);
@@ -75,8 +79,7 @@ contract FrameDependenciesTest is FrameSetup {
         assertEq(claims.frameHelper().code.length, 97);
         assertEq(claims.sphincsProof().code.length, 5_555);
         assertEq(vm.getNonce(address(claims)), 1); // No child contracts created in the constructor.
-        assertEq(address(dual.frameLogic()), address(claims));
-        assertEq(address(onlyFrames.frameLogic()), address(claims));
+        assertEq(address(TransportFrames(moduleFrames).frameLogic()), address(claims));
     }
 
     function testInjectedLeanSphincsVerifierChecksRealProof() public {
@@ -99,22 +102,22 @@ contract FrameDependenciesTest is FrameSetup {
         address helper = claims.frameHelper();
         address proof = claims.sphincsProof();
         vm.expectRevert(abi.encodeWithSelector(FrameClaims.NotDeployed.selector, address(0)));
-        new FrameClaims(issuer, address(0), proof, address(ecdsaVerifier), address(sphincsVerifier));
+        new FrameClaims(address(0), proof, address(ecdsaVerifier), address(sphincsVerifier));
         vm.expectRevert(abi.encodeWithSelector(FrameClaims.NotDeployed.selector, other));
-        new FrameClaims(issuer, other, proof, address(ecdsaVerifier), address(sphincsVerifier));
+        new FrameClaims(other, proof, address(ecdsaVerifier), address(sphincsVerifier));
         vm.expectRevert(abi.encodeWithSelector(FrameClaims.NotDeployed.selector, address(0)));
-        new FrameClaims(issuer, helper, address(0), address(ecdsaVerifier), address(sphincsVerifier));
+        new FrameClaims(helper, address(0), address(ecdsaVerifier), address(sphincsVerifier));
         vm.expectRevert(abi.encodeWithSelector(FrameClaims.NotDeployed.selector, other));
-        new FrameClaims(issuer, helper, other, address(ecdsaVerifier), address(sphincsVerifier));
+        new FrameClaims(helper, other, address(ecdsaVerifier), address(sphincsVerifier));
     }
 }
 
 contract FrameRoutesTest is FrameSetup {
     function testAuthenticatedSenderMigratesWithoutAnotherSignature() public {
-        _direct(address(dual));
+        _direct(_aa(), _frames());
         bytes32 initial = account.initialAuthority();
         bytes32 expectedSigner = account.signerHash();
-        address target = address(onlyFrames);
+        address target = nextImplementation;
         vm.prank(owner);
         vm.expectRevert(AccountUpdates.Unauthorized.selector);
         account.migrate(target, "");
@@ -136,24 +139,24 @@ contract FrameRoutesTest is FrameSetup {
     }
 
     function testSelfMigrationRequiresCanonicalDataAndSuccessfulSetup() public {
-        _direct(address(dual));
-        bytes memory action = abi.encodeCall(AccountUpdates.migrate, (address(onlyFrames), ""));
+        _direct(_aa(), _frames());
+        bytes memory action = abi.encodeCall(AccountUpdates.migrate, (nextImplementation, ""));
         Request memory req = _request("", bytes.concat(action, hex"00"), OWNER_KEY);
         (bool success, bytes memory cause) = this.processFrame(req);
         assertFalse(success);
         assertEq(cause, abi.encodeWithSelector(AccountUpdates.InvalidUpdates.selector));
-        req = _request("", abi.encodeCall(AccountUpdates.migrate, (address(onlyFrames), hex"deadbeef")), OWNER_KEY);
+        req = _request("", abi.encodeCall(AccountUpdates.migrate, (nextImplementation, hex"deadbeef")), OWNER_KEY);
         (success,) = this.processFrame(req);
         assertFalse(success);
-        assertEq(_target(), address(dual));
+        assertEq(_target(), implementation);
         assertEq(account.authorityHash(), account.initialAuthority());
         assertEq(account.updateNonce(), 1);
         assertEq(vm.getNonce(proxy), req.nonce + 1);
     }
 
     function testVerifyRequiresScopeAndOneFinalSenderSelfCall() public {
-        _direct(address(onlyFrames));
-        Request memory req = _request("", _code(address(dual), ""), OWNER_KEY);
+        _direct(_frames());
+        Request memory req = _request("", _code(nextImplementation, ""), OWNER_KEY);
         uint256 current = 1;
         uint256 next = current + 1;
         _rejectParam(req, abi.encodePacked(Frames.TXPARAM, Frames.FRAME_COUNT), next + 2);
@@ -161,7 +164,7 @@ contract FrameRoutesTest is FrameSetup {
         _rejectParam(req, abi.encodePacked(Frames.FRAMEPARAM, Frames.RESOLVED_TARGET, next), uint160(other));
         _rejectParam(req, abi.encodePacked(Frames.FRAMEPARAM, Frames.ALLOWED_SCOPE, current), 0);
         assertEq(vm.getNonce(proxy), req.nonce);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), implementation);
         assertEq(account.updateNonce(), 1);
     }
 
@@ -178,14 +181,14 @@ contract FrameRoutesTest is FrameSetup {
 
     function testPinnedFrameHashMatchesIndependentEthersRlp() public {
         vm.chainId(31337);
-        _direct(address(dual));
+        _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0xc5f71f4142c7306f042c9c87b35420c49dc5a77aefccc209b7fffbdf06e07ae7);
+        assertEq(_frameHash(req), 0x51eea83d2b4a340b40c275b1e4757712d75d4f4eb79cfe85fe15c0e3ec942ea3);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {
-        _direct(address(onlyFrames));
+        _direct(_frames());
         _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes memory action = abi.encodeCall(AccountUpdates.signerHash, ());
         // Both requests commit to the new authority and the same fresh protocol nonce.
@@ -202,7 +205,7 @@ contract FrameRoutesTest is FrameSetup {
     }
 
     function testExternalFrameValidatorRejectsAnUnresolvableVerifier() public {
-        _direct(address(dual));
+        _direct(_aa(), _frames());
         Signer memory next = Signer(new StandardOnly(), hex"1234");
         bytes[] memory proofs = new bytes[](1);
         proofs[0] =
@@ -220,7 +223,7 @@ contract FrameRoutesTest is FrameSetup {
     }
 
     function testInvalidClaimUnwindsDefaultInstallation() public {
-        Request memory wrong = _request(_deployment(address(onlyFrames)), _code(address(dual), ""), OTHER_KEY);
+        Request memory wrong = _request(_deployment(), _code(nextImplementation, ""), OTHER_KEY);
         bytes memory cause =
             abi.encodeWithSelector(FrameClaims.MissingClaim.selector, SECP, bytes32(uint256(uint160(owner))));
         vm.expectRevert(abi.encodeWithSelector(VerificationFailed.selector, cause));
@@ -231,46 +234,47 @@ contract FrameRoutesTest is FrameSetup {
     }
 
     function testProofBindsSenderDataAndProtocolNonce() public {
-        _direct(address(dual));
-        Request memory request = _request("", _code(address(onlyFrames), ""), OWNER_KEY);
-        request.action = _code(address(only4337), "");
+        _direct(_aa(), _frames());
+        Request memory request = _request("", _code(nextImplementation, ""), OWNER_KEY);
+        request.action = _remove(moduleFrames);
         vm.expectRevert(abi.encodeWithSelector(FrameModel.Invalid.selector, "a claim does not hold"));
         this.processFrame(request);
         assertEq(account.updateNonce(), 1);
         assertEq(vm.getNonce(proxy), request.nonce);
-        request.action = _code(address(onlyFrames), "");
+        request.action = _code(nextImplementation, "");
         (bool ok,) = this.processFrame(request);
         assertTrue(ok);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), nextImplementation);
         vm.expectRevert(WrongNonce.selector);
         this.processFrame(request);
         assertEq(account.updateNonce(), 2);
     }
 
-    function testFrameApprovalExpiresAcross4337SwitchEvenIfNonceUnchanged() public {
-        _direct(address(dual));
-        Request memory stale = _request("", _code(address(only4337), ""), OWNER_KEY);
-        _receipt(_update(_single(1, _code(address(onlyFrames), "")), "", OWNER_KEY), true);
+    function testFrameApprovalExpiresAcross4337RemovalEvenIfNonceUnchanged() public {
+        _direct(_aa(), _frames());
+        Request memory stale = _request("", _remove(moduleFrames), OWNER_KEY);
+        _receipt(_update(_single(1, _remove(module4337)), "", OWNER_KEY), true);
+        assertEq(account.executorFor(EP), address(0));
         assertEq(vm.getNonce(proxy), stale.nonce);
         vm.expectRevert(
             abi.encodeWithSelector(
-                VerificationFailed.selector, abi.encodeWithSelector(FramesSupport.StaleAuthority.selector)
+                VerificationFailed.selector, abi.encodeWithSelector(TransportFrames.StaleAuthority.selector)
             )
         );
         this.processFrame(stale);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), implementation);
         assertEq(vm.getNonce(proxy), stale.nonce);
         assertEq(account.updateNonce(), 2);
     }
 
     function testRevertingSenderHasNoSecondActionAndDoesNotUndoApproval() public {
-        _direct(address(onlyFrames));
-        Request memory r = _request("", _code(address(dual), hex"deadbeef"), OWNER_KEY);
+        _direct(_frames());
+        Request memory r = _request("", _code(nextImplementation, hex"deadbeef"), OWNER_KEY);
         (bool ok,) = this.processFrame(r);
         assertFalse(ok);
         assertEq(vm.getNonce(proxy), r.nonce + 1);
         assertEq(account.updateNonce(), 1);
-        assertEq(_target(), address(onlyFrames));
+        assertEq(_target(), implementation);
         assertEq(marker.hits(), 0);
         vm.expectRevert(WrongNonce.selector);
         this.processFrame(r);

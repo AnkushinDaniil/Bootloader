@@ -5,8 +5,8 @@ import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC
 import {FrameConstants} from "../../Constants.sol";
 import {Frames} from "./Frames.sol";
 import {IFrameVerifier} from "./IFrameVerifier.sol";
-import {Signer} from "../../Signer.sol";
-import {BootloaderFactory} from "../../BootloaderFactory.sol";
+import {Signer} from "../../auth/Signer.sol";
+import {ITransportAccount} from "../ITransportAccount.sol";
 import {IFrameValidation} from "./IFrameValidation.sol";
 
 /// @notice Pinned EIP-8141 instructions and claim rules, independent of ERC-7913 verification.
@@ -14,7 +14,6 @@ import {IFrameValidation} from "./IFrameValidation.sol";
 contract FrameClaims is IFrameValidation {
     using Frames for address;
 
-    BootloaderFactory public immutable source;
     address public immutable frameHelper;
     address public immutable sphincsProof;
     // Mapping inputs for this transport only. They never select an account signer.
@@ -26,7 +25,7 @@ contract FrameClaims is IFrameValidation {
     error NoFrameVerifier();
     error MissingClaim(address verifier, bytes32 key);
 
-    constructor(BootloaderFactory factory, address helper, address proof, address secp, address sphincs) {
+    constructor(address helper, address proof, address secp, address sphincs) {
         require(helper != address(0) && helper.code.length != 0, NotDeployed(helper));
         require(proof != address(0) && proof.code.length != 0, NotDeployed(proof));
         require(secp != address(0) && secp.code.length != 0, NotDeployed(secp));
@@ -34,7 +33,6 @@ contract FrameClaims is IFrameValidation {
         require(secp != sphincs, InvalidFrame());
         secpVerifier = secp;
         sphincsVerifier = sphincs;
-        source = factory;
         frameHelper = helper;
         sphincsProof = proof;
     }
@@ -53,7 +51,8 @@ contract FrameClaims is IFrameValidation {
         return abi.decode(data, (address, bytes32));
     }
 
-    function validateFrame(Signer calldata active) external view returns (uint256 scope) {
+    function validateFrame() external view returns (uint256 scope) {
+        Signer memory active = ITransportAccount(msg.sender).signer();
         uint256 index = frameHelper.txParam(FrameConstants.CURRENT_FRAME_INDEX);
         _requireFinalSelfCall(index + 1);
         (address proof, bytes32 key) = frameClaim(active.verifier, active.key);

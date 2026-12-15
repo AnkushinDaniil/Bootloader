@@ -5,8 +5,8 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ACCOUNT_SALT} from "./Constants.sol";
 import {Bootloader} from "./Bootloader.sol";
-import {AccountAuth} from "./AccountAuth.sol";
-import {Signer} from "./Signer.sol";
+import {AccountAuth} from "./auth/AccountAuth.sol";
+import {Signer} from "./auth/Signer.sol";
 
 /// @notice One CREATE2 issuer for every route. Only the initial verifier and key vary by account.
 contract BootloaderFactory {

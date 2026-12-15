@@ -10,18 +10,18 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
-import {Signer} from "../src/Signer.sol";
-import {Bootloader} from "../src/Bootloader.sol";
-import {BootloaderFactory} from "../src/BootloaderFactory.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {FrameCode} from "./fixtures/FrameCode.sol";
-import {TransportAccount, TransportSetup} from "../src/transports/TransportAccount.sol";
-import {Account4337} from "../src/transports/Account4337.sol";
-import {FrameClaims} from "../src/transports/frames/FrameClaims.sol";
-import {AccountFrames} from "../src/transports/AccountFrames.sol";
-import {AccountDual} from "../src/transports/AccountDual.sol";
-import {FactoryFrames} from "../src/transports/frames/FactoryFrames.sol";
-import {FactoryAdapter, Factory4337} from "../src/transports/FactoryAdapters.sol";
+import {Signer} from "../../src/auth/Signer.sol";
+import {Bootloader} from "../../src/Bootloader.sol";
+import {BootloaderFactory} from "../../src/BootloaderFactory.sol";
+import {AccountUpdates} from "../../src/AccountUpdates.sol";
+import {FrameCode} from "../fixtures/FrameCode.sol";
+import {AccountModular} from "../../src/AccountModular.sol";
+import {DelegationManager} from "../../src/transports/DelegationManager.sol";
+import {Transport4337} from "../../src/transports/Transport4337.sol";
+import {FrameClaims} from "../../src/transports/frames/FrameClaims.sol";
+import {TransportConfigs} from "../../examples/TransportConfigs.sol";
+import {FactoryFrames} from "../../src/transports/frames/FactoryFrames.sol";
+import {FactoryAdapter, Factory4337} from "../../src/transports/FactoryAdapters.sol";
 
 contract Marker {
     uint256 public hits;
@@ -57,9 +57,12 @@ abstract contract AccountSetup is Test {
     Bootloader internal core;
     IERC7913SignatureVerifier internal ecdsaVerifier;
     IERC7913SignatureVerifier internal sphincsVerifier;
-    Account4337 internal only4337;
-    AccountDual internal dual;
-    AccountFrames internal onlyFrames;
+    address internal implementation;
+    address internal nextImplementation;
+    address internal module4337;
+    address internal moduleFrames;
+    address internal module7710;
+    DelegationManager internal manager;
     FrameClaims internal claims;
     Factory4337 internal adapter4337;
     FactoryFrames internal adapterFrames;
@@ -67,13 +70,13 @@ abstract contract AccountSetup is Test {
     address internal owner;
     address internal other;
     address internal proxy;
-    TransportAccount internal account;
+    AccountModular internal account;
 
     function setUp() public virtual {
         _base();
         _setup4337();
         _setupFrames();
-        dual = AccountDual(payable(_deploy("AccountDual.sol:AccountDual", abi.encode(claims))));
+        _setup7710();
     }
 
     function _base() internal {
@@ -83,18 +86,22 @@ abstract contract AccountSetup is Test {
         );
         issuer = BootloaderFactory(_deploy("BootloaderFactory.sol:BootloaderFactory", ""));
         core = issuer.bootloader();
+        bytes memory init = bytes.concat(vm.getCode("AccountModular.sol:AccountModular"), abi.encode(issuer));
+        implementation = _deployCode(init);
+        // Upgrade tests install the same account at a second address. Transport changes never need this.
+        nextImplementation = _deployCode(init, bytes32(uint256(1)));
         ecdsaVerifier = IERC7913SignatureVerifier(_deploy("Verifiers.sol:Secp256k1Verifier", ""));
         sphincsVerifier = IERC7913SignatureVerifier(_deploy("Verifiers.sol:SphincsVerifier", ""));
         marker = new Marker();
         owner = vm.addr(OWNER_KEY);
         other = vm.addr(OTHER_KEY);
         proxy = issuer.getAddress(_ecdsa(owner));
-        account = TransportAccount(payable(proxy));
+        account = AccountModular(payable(proxy));
         vm.deal(proxy, 5 ether);
     }
 
     function _setup4337() internal {
-        only4337 = Account4337(payable(_deploy("Account4337.sol:Account4337", abi.encode(issuer))));
+        module4337 = _deploy("Transport4337.sol:Transport4337", "");
         vm.setNonce(EP, 1);
         deployCodeTo("EntryPoint.sol:EntryPoint", EP);
         ep = EntryPoint(payable(EP));
@@ -102,13 +109,18 @@ abstract contract AccountSetup is Test {
             Factory4337(_deploy("FactoryAdapters.sol:Factory4337", abi.encode(issuer, address(ep.senderCreator()))));
     }
 
+    function _setup7710() internal {
+        manager = DelegationManager(_deploy("DelegationManager.sol:DelegationManager", ""));
+        module7710 = _deploy("Transport7710.sol:Transport7710", "");
+    }
+
     function _setupFrames() internal virtual {
         address helper = _deployCode(FrameCode.FRAME_HELPER);
         address proof = _deployCode(FrameCode.LEAN_SPHINCS_PROOF);
         claims = FrameClaims(
-            _deploy("FrameClaims.sol:FrameClaims", abi.encode(issuer, helper, proof, ecdsaVerifier, sphincsVerifier))
+            _deploy("FrameClaims.sol:FrameClaims", abi.encode(helper, proof, ecdsaVerifier, sphincsVerifier))
         );
-        onlyFrames = AccountFrames(payable(_deploy("AccountFrames.sol:AccountFrames", abi.encode(claims))));
+        moduleFrames = _deploy("TransportFrames.sol:TransportFrames", abi.encode(claims));
         adapterFrames = FactoryFrames(_deploy("FactoryFrames.sol:FactoryFrames", abi.encode(issuer)));
     }
 
@@ -117,8 +129,12 @@ abstract contract AccountSetup is Test {
     }
 
     function _deployCode(bytes memory init) internal returns (address predicted) {
-        predicted = vm.computeCreate2Address(0, keccak256(init), CREATE2_FACTORY);
-        (bool ok, bytes memory out) = CREATE2_FACTORY.call(bytes.concat(bytes32(0), init));
+        return _deployCode(init, 0);
+    }
+
+    function _deployCode(bytes memory init, bytes32 salt) internal returns (address predicted) {
+        predicted = vm.computeCreate2Address(salt, keccak256(init), CREATE2_FACTORY);
+        (bool ok, bytes memory out) = CREATE2_FACTORY.call(bytes.concat(salt, init));
         assertTrue(ok && predicted.code.length != 0);
         assertEq(address(bytes20(out)), predicted);
     }
@@ -205,7 +221,10 @@ abstract contract AccountSetup is Test {
     }
 
     function _activate(Signer memory installed) internal pure returns (bytes memory) {
-        return abi.encodeCall(TransportSetup.activate, keccak256(abi.encode(installed)));
+        return
+            abi.encodeCall(
+                AccountModular.activate, (keccak256(abi.encode(installed)), new AccountModular.Transport[](0))
+            );
     }
 
     function _installationHash(address route, Signer memory initial, address target, bytes memory initData)
@@ -232,11 +251,66 @@ abstract contract AccountSetup is Test {
         return _sig(OWNER_KEY, _installationHash(route, _ecdsa(owner), target, initData));
     }
 
-    function _direct(address target) internal {
-        bytes memory initData = _activate(_ecdsa(owner));
-        bytes memory approval = _approval(address(this), target, initData);
-        assertEq(issuer.createAndMigrate(_ecdsa(owner), target, initData, approval), proxy);
-        assertEq(_target(), target);
+    function _aa() internal view returns (AccountModular.Transport memory) {
+        return TransportConfigs.erc4337(module4337);
+    }
+
+    function _frames() internal view returns (AccountModular.Transport memory) {
+        return TransportConfigs.frames(moduleFrames, proxy);
+    }
+
+    function _delegation() internal view returns (AccountModular.Transport memory) {
+        return TransportConfigs.erc7710(module7710, address(manager));
+    }
+
+    function _install(AccountModular.Transport memory config) internal pure returns (bytes memory) {
+        return abi.encodeCall(AccountModular.installTransport, config);
+    }
+
+    function _remove(address module) internal pure returns (bytes memory) {
+        return abi.encodeCall(AccountModular.removeTransport, module);
+    }
+
+    function _manage(bytes memory change) internal {
+        _signed(_single(account.updateNonce(), change), OWNER_KEY);
+    }
+
+    function _setup(AccountModular.Transport[] memory configs) internal view returns (bytes memory) {
+        return abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_ecdsa(owner))), configs));
+    }
+
+    function _installInitial(AccountModular.Transport[] memory configs) internal {
+        _create(_setup(configs));
+    }
+
+    function _one(AccountModular.Transport memory config)
+        internal
+        pure
+        returns (AccountModular.Transport[] memory configs)
+    {
+        configs = new AccountModular.Transport[](1);
+        configs[0] = config;
+    }
+
+    function _direct() internal {
+        _create(_activate(_ecdsa(owner)));
+    }
+
+    function _direct(AccountModular.Transport memory config) internal {
+        _installInitial(_one(config));
+    }
+
+    function _direct(AccountModular.Transport memory first, AccountModular.Transport memory second) internal {
+        AccountModular.Transport[] memory configs = new AccountModular.Transport[](2);
+        configs[0] = first;
+        configs[1] = second;
+        _installInitial(configs);
+    }
+
+    function _create(bytes memory initData) private {
+        bytes memory approval = _approval(address(this), implementation, initData);
+        assertEq(issuer.createAndMigrate(_ecdsa(owner), implementation, initData, approval), proxy);
+        assertEq(_target(), implementation);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
 
@@ -264,7 +338,7 @@ abstract contract AccountSetup is Test {
         op.nonce = ep.getNonce(sender, 0);
         op.initCode = initCode;
         op.callData = app;
-        op.accountGasLimits = bytes32((uint256(480_000) << 128) | 180_000);
+        op.accountGasLimits = bytes32((uint256(initCode.length == 0 ? 480_000 : 1_200_000) << 128) | 180_000);
         op.preVerificationGas = 60_000;
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
     }
@@ -278,15 +352,15 @@ abstract contract AccountSetup is Test {
 
     function _firstOp() internal view returns (PackedUserOperation memory op) {
         Signer memory initial = _ecdsa(owner);
-        bytes memory setup = _activate(initial);
+        bytes memory setup = _setup(_one(_aa()));
         // The installation signature goes into initCode BEFORE the UserOp hash exists.
-        bytes memory approval = _approval(address(adapter4337), address(only4337), setup);
+        bytes memory approval = _approval(address(adapter4337), implementation, setup);
         bytes memory initCode = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), setup, approval))
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, implementation, setup, approval))
         );
         op = _op(proxy, initCode, _mark());
-        bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), initial));
+        bytes32 state = keccak256(abi.encode(implementation, uint256(1), initial));
         op.signature = _sig(OWNER_KEY, _executionHash(op, state));
     }
 
@@ -296,7 +370,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _authorize(PackedUserOperation memory op, bytes memory change, uint256 key) internal view {
-        bytes32 digest = Account4337(payable(proxy)).validationUpdateHash(ep.getUserOpHash(op), change);
+        bytes32 digest = Transport4337(proxy).validationUpdateHash(ep.getUserOpHash(op), change);
         op.signature = abi.encodePacked(bytes4("BL01"), uint32(change.length), change, _sig(key, digest));
     }
 

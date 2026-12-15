@@ -1,75 +1,47 @@
 # Bootloader
 
-One ERC-1967 proxy stores **one verifier address and one opaque key**. The wallet chooses the pair. The [Bootloader](src/Bootloader.sol) runs only at first use and exposes two functions.
-
-```solidity
-function setSigner(Signer calldata initial) external;
-function migrate(address route, address implementation, bytes calldata initData, bytes calldata signature) external;
-```
-
-The [factory](src/BootloaderFactory.sol) creates the proxy with `setSigner` as constructor data. It then calls `migrate` in the same transaction. The proxy checks the initial signer's approval, runs the signed initializer, installs the implementation and checks the activated authority. A failure rolls back creation. Repeating the factory call cannot reset an existing account.
-
-| Migration path | Caller | Authorization |
-| --- | --- | --- |
-| First use · `Bootloader.migrate` | Factory | The initial signer approves the exact route, destination and setup. |
-| Later · `AccountUpdates.migrate(implementation, initData)` | Account itself | An authenticated self-call uses `updateImplementation` internally. It needs no additional migration signature. |
-
-## Choose transports at runtime
-
-Install [AccountModular](src/transports/AccountModular.sol) once. The owner can then add and remove external transports on the proxy. The proxy address, implementation and signer stay fixed during these changes. Each change advances `updateNonce()`, so old approvals stay stale even after reinstalling the same module.
+[AccountModular](src/AccountModular.sol) is the only account implementation in this PoC. It stores one ERC-7913 verifier and one opaque key. The owner installs and removes external transports on the same ERC-1967 proxy.
 
 ```sh
 forge test --match-contract ModularLifecycleTest -vv
 ```
 
-The [test](test/AccountModular.t.sol) deploys through EntryPoint v0.9, installs Frames through a UserOp, then removes ERC-4337 through a modeled Frames SENDER call. A fresh Frames request succeeds and a freshly signed UserOp fails at the missing validation route.
+The [example](test/TransportLifecycle.t.sol) prints the proxy, implementation, signer hash, update nonce and enabled transports at each step.
 
-**Trust every installed module as an implementation.** The router uses `delegatecall` to preserve the proxy's address, storage and original caller. A module can write any proxy storage, including the signer and implementation. Review the runtime code and its dependencies before signing. The pinned code hash covers the module itself. It cannot freeze an upgradeable target or external dependency.
+| Update nonce | Enabled transports | What happens |
+| ---: | --- | --- |
+| 1 | ERC-4337 | EntryPoint v0.9 deploys the account and runs the first UserOp. A signed Frames request fails at the missing route. |
+| 2 | ERC-4337 and Frames | A UserOp installs Frames during validation. Both transports run a marker call. |
+| 3 | Frames | A modeled SENDER call removes ERC-4337. A fresh frame succeeds and a freshly signed UserOp fails at the missing validation route. |
 
-### Install or remove a transport
+## Contract layout
 
-For first use, sign `activateWithTransports(signerHash, configs)` as the initializer in the usual factory approval. Use `activate(signerHash)` to start with no modules. An existing fixed account can opt in with `updateImplementation(modular, "")`, then install its first module by signed update. The factory and Bootloader need no module configuration.
+| Source | Responsibility |
+| --- | --- |
+| [BootloaderFactory](src/BootloaderFactory.sol) and [Bootloader](src/Bootloader.sol) | Predict and create the proxy, set the initial signer and verify the signed installation. |
+| [AccountModular](src/AccountModular.sol) and [AccountUpdates](src/AccountUpdates.sol) | Activate the account, route calls, manage transports and apply authorized signer or implementation updates. |
+| [auth](src/auth) | Store the signer, verify signatures, and compute the authority and EIP-712 digests. |
+| [Transport modules](src/transports) | Authenticate protocol callers and execute batches in the proxy's context. |
+| [DelegationManager](src/transports/DelegationManager.sol) | Verify signed delegations externally, track per-account nonces and call the registered account callbacks. |
+| [TransportConfigs](examples/TransportConfigs.sol) | Build the wallet's selector and executor lists for the supplied modules. |
 
-Each configuration contains `(address module, bytes32 codeHash, bytes4[] selectors, address executor)`. The account checks the deployed runtime hash at installation and on every dispatch. See the [wallet helpers](examples/TransportConfigs.sol) for the three supplied transports.
+## Install a transport
 
-| Module | Calls routed by selector | Caller routed to the module's `execute` |
+A configuration is `(address module, bytes4[] selectors, address executor)`. The module must have deployed code and at least one selector or executor. Each selector and executor belongs to one module. Native account functions are reserved.
+
+**An installed module has full account privileges.** The proxy uses `delegatecall`, so the module can change any proxy storage, including the signer and implementation. The owner approves an address. If the code or its dependencies change, the new behavior is trusted immediately. Review each module before signing.
+
+| Module | Selectors routed by the account | Caller of `execute` |
 | --- | --- | --- |
-| Account4337 | `validateUserOp`, `entryPoint` and both signing helpers | EntryPoint v0.9 |
-| AccountFrames | `verifyFrame` and `frameLogic` | The proxy during SENDER |
-| Account7710 | `redeemDelegations`, both delegation helpers and mode discovery | Zero disables a direct route. A signed batch authorizes its own internal call. |
+| [Transport4337](src/transports/Transport4337.sol) | `validateUserOp`, `entryPoint`, `executionHash`, `validationUpdateHash` | EntryPoint v0.9 with the matching pending UserOp |
+| [TransportFrames](src/transports/frames/TransportFrames.sol) | `verifyFrame`, `frameLogic` | The proxy during an approved SENDER frame |
+| [Transport7710](src/transports/Transport7710.sol) | `executeFromExecutor` | The external delegation manager selected by the owner |
 
-For another transport, deploy its contract and choose its selectors and optional executor. The module authenticates the caller and can use namespaced proxy storage. A module that handles batches can inherit [TransportAccount](src/transports/TransportAccount.sol) and implement `_authorizeExecution()`. See `CustomTransport` in the [tests](test/AccountModular.t.sol). Native account methods are reserved. Two modules cannot own the same selector or executor.
+For a custom transport, deploy the module, choose its selectors and optionally assign an executor. A batch module can inherit [Transport](src/transports/Transport.sol) and implement `_authorizeExecution()`. The [account interface](src/transports/ITransportAccount.sol) exposes the current signer and authority without requiring modules to know the key storage layout. See `CustomTransport` in the [module tests](test/AccountModular.t.sol).
 
-Here is the wallet encoding for a relayed install. Check the expected module code hash independently. For removal, set `calls[0] = abi.encodeCall(AccountModular.removeTransport, module)` and sign that update.
+### First use
 
-```solidity
-bytes[] memory calls = new bytes[](1);
-calls[0] = abi.encodeCall(AccountModular.installTransport, config);
-bytes memory change = abi.encodeCall(AccountUpdates.executeUpdates, (account.updateNonce(), calls));
-bytes32 digest = account.signedUpdateHash(change, deadline);
-// The current signer signs digest off chain. The relayer submits the framed signature.
-account.executeWithSignature(change, deadline, abi.encodePacked(uint16(signature.length), signature));
-```
-
-Each management call is a standalone update. An authenticated self-call can call it directly. A UserOp carries the update in `BL01` during validation. Use empty `callData` when removing ERC-4337 through itself. A pending application blocks reconfiguration. Removal clears every registered route without calling the module, even if the module's code disappears. The direct signed path remains available after removing the last transport.
-
-Read `transport(module)`, `transportFor(selector)` and `executorFor(caller)` on the proxy. Index `TransportInstalled` and `TransportRemoved` to discover modules. Removal leaves module-specific state such as delegation nonces intact. Switching away from the router also leaves its storage intact. Remove unwanted routes before switching away because they become active again on return.
-
-## Fixed implementations
-
-```sh
-forge test --match-contract TransportLifecycle -vv
-```
-
-The [example](test/TransportLifecycle.t.sol) sends the same marker batch through ERC-4337 and Frames. It prints the same proxy and signer hash at each step.
-
-| Active implementation | Update nonce | Evidence |
-| --- | ---: | --- |
-| [ERC-4337](src/transports/Account4337.sol) | 1 | UserOp 0 deploys and executes. A signed Frames request reaches a missing VERIFY selector. |
-| [ERC-4337 + Frames](src/transports/AccountDual.sol) | 2 | UserOp 1 upgrades in validation with empty application calldata. UserOp 2 and Frames nonce 1 both succeed. |
-| [Frames](src/transports/AccountFrames.sol) | 3 | Frames nonce 2 upgrades through SENDER. Frames nonce 3 succeeds. A freshly signed UserOp 3 reaches the missing validation selector. |
-
-## Address and key storage
+The [factory](src/BootloaderFactory.sol) is the sole CREATE2 issuer. Every route derives the account from the same initial signer and the same Bootloader.
 
 ```text
 initial  = (address verifier, bytes key)
@@ -78,121 +50,126 @@ creation = ERC1967Proxy.creationCode || abi.encode(bootloader, setup)
 proxy    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-The [deployment script](script/Deploy.s.sol) deploys just the factory and its Bootloader. The [example verifiers](src/Verifiers.sol) deploy independently. Prediction never calls them. The chain ID, adapter, destination, initializer and signature are absent from CREATE2. The same pair with identical deployment inputs gives the same address across chains. A local rotation leaves the original pair in control of undeployed accounts on other chains.
+The [deployment vectors](examples/vectors.json) predict `0x15F278142BF725A5586ba218f7B2c0fD9e6230b8`. Identical deployment inputs give the same proxy address on different chains. Rotating the signer changes local authority. The initial pair still controls first use on chains where the account remains undeployed.
 
-The [deployment vectors](examples/vectors.json) predict `0x15F278142BF725A5586ba218f7B2c0fD9e6230b8` with either account design. The modular implementation and the updated ERC-4337, ERC-7710 and dual receivers have separate deployment addresses. The factory, Bootloader and proxy creation hash are unchanged.
+1. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. The [example verifiers](src/auth/Verifiers.sol) accept a 20-byte secp256k1 address or a 36-byte SPHINCS public key. Address prediction makes no verifier calls.
+2. Choose the initial routes and encode one of the two initializers below. An empty list leaves the direct signed update path available.
+3. Compute `state = keccak256(abi.encode(bootloader, uint256(0), initial))`. Sign `Migrate(bytes32 state,address route,address implementation,bytes initData)` with the initial signer. The route is the adapter or relayer calling `factory.createAndMigrate`. The implementation is the deployed `AccountModular`.
+4. Use the EIP-712 domain `Bootloader`, version `1`, chain ID and predicted proxy for installation and direct updates. Encode each approval as `uint16_be(length) || rawSignature`. The factory deploys and installs in one transaction. A failed setup rolls back creation. An existing proxy cannot be initialized again.
 
-[KeyConfig](src/KeyConfig.sol) isolates the proxy's credential storage. A future implementation can override `_signer` and `_setSigner` and move the pair in a signed initializer. The outgoing implementation checks that the destination reads the agreed signer, implementation and epoch. The [storage tests](test/KeyConfig.t.sol) import the pair into another layout, clear the previous slots and validate subsequent rotation and execution. Omitting the import reverts the switch.
-
-[Constants.sol](src/Constants.sol) contains the precomputed storage slots, typed-data hashes and protocol constants. Only the [slot tests](test/Constants.t.sol) derive the ERC-7201 values at runtime.
-
-## Wallet integration
-
-1. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. Check the verifier's code and behavior on each chain. The account passes the raw key, digest and raw signature to `verify` by static call and checks for the full ABI-encoded magic word. The verifier defines the key and signature formats.
-2. Compute `state = keccak256(abi.encode(bootloader, uint256(0), initial))`. Use EIP-712 domain `Bootloader`, version `1`, the chain ID and the predicted proxy. Sign `Migrate(bytes32 state,address route,address implementation,bytes initData)`. The route is the adapter or relayer that calls `factory.createAndMigrate`. Encode one approval as `uint16_be(length) || rawSignature`.
-3. For [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337), put the setup approval into `initCode` before signing the UserOp. The [adapter](src/transports/FactoryAdapters.sol) accepts only the configured SenderCreator. The installed receiver validates `Execution(bytes32 state,bytes32 userOpHash)` with its current signer. The [EntryPoint v0.9](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) tests run locally.
-
-`activate` checks `keccak256(abi.encode(initial))`. To install a different signer atomically, use `activateWithSigner(next, proof)`. The successor proves possession over `keyProofHash(keccak256(abi.encode(next)), 0)` using the pre-update authority. The proof is the raw signature. The successor signs the first UserOp.
-
-Both initializers keep their existing selectors. Solidity clients using type-qualified `abi.encodeCall` should import [TransportSetup](src/transports/TransportAccount.sol) and use `TransportSetup.activate` or `TransportSetup.activateWithSigner`.
-
-The signed implementation and initializer are trusted code. The account has no scheme-specific retirement policy. Use credentials suitable for every signature the selected route requires. An unused setup approval has no expiry. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
-
-### After installation
-
-[AccountUpdates](src/AccountUpdates.sol) keeps the `updateSigners` and `updateImplementation` selectors. The existing `updateSigners((address,bytes)[])` wire format accepts exactly one pair. A new pair requires a raw proof in a one-element `abi.encode(bytes[] proofs)` suffix. An unchanged pair needs no proof. A single authorization may bind both updates in that order. Each write advances the epoch. The current authority is `keccak256(abi.encode(implementation, epoch, signer))`.
-
-* Direct relays use `executeWithSignature` for expiring updates. The self-call path uses the same upgrade checks.
-* ERC-4337 uses the `BL01` signature envelope. Mandatory updates commit in validation. Empty `callData` skips execution. Use empty `callData` when switching to a transport without the same EntryPoint. A pending dispatch binds the implementation, UserOp hash and exact calldata and blocks a second validation or update.
-* If execution reverts or exhausts its gas, a settled bundle retains the update and consumed authorization. Failed setup prevents application execution. A reverted bundle rolls everything back.
-
-### Shared batch execution
-
-[TransportAccount](src/transports/TransportAccount.sol) implements [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) once. The supplied transports accept exactly `execute(bytes32(bytes1(0x01)), abi.encode(calls))` with a nonempty array of `(address target, uint256 value, bytes data)`. The shared code checks the full encoding and rejects zero and self targets before executing the first call. A failed call reverts the batch with its original error.
-
-Each transport implements `_authorizeExecution()`. Mode discovery tells wallets how to encode a batch. Caller authorization is separate.
-
-| Implementation | Authorized caller of `execute` |
-| --- | --- |
-| [Account4337](src/transports/Account4337.sol) | EntryPoint v0.9 with the matching pending UserOp. The marker stays live throughout the batch. |
-| [AccountFrames](src/transports/AccountFrames.sol) | The proxy itself through an approved SENDER frame. |
-| [AccountDual](src/transports/AccountDual.sol) | Either path. A pending UserOp blocks the self-call path. |
-| [Account7710](src/transports/Account7710.sol) | The proxy itself during a signed batch redemption. Delegates call `redeemDelegations`. |
-| [AccountModular](src/transports/AccountModular.sol) | Routes by caller to an installed module. That module checks the caller and any required authorization. |
-
-### Delegation transport
-
-Install [Account7710](src/transports/Account7710.sol) as a module or a fixed implementation. The proxy is its own [ERC-7710 manager](https://eips.ethereum.org/EIPS/eip-7710). The delegate calls `redeemDelegations(contexts, modes, executions)` on the proxy. This flow needs no external manager approval, EntryPoint or ERC-1271 signature path.
-
-Each permission authorizes one exact [ERC-7579 execution](https://eips.ethereum.org/EIPS/eip-7579#execution-behavior). Query `supportsDelegationMode` for redemption modes. Use 32-byte unsigned integers for value, deadline and gas limit.
-
-```text
-single    = target[20] || value[32] || calldata
-batch     = abi.encode(calls)
-digest    = proxy.delegationHash(delegate, mode, execution, deadline, gasLimit, updates)
-context   = deadline[32] || gasLimit[32] || uint16_be(signature.length) || signature || updates
+```solidity
+AccountModular.Transport[] memory routes = new AccountModular.Transport[](1);
+routes[0] = TransportConfigs.erc4337(module4337);
+bytes memory initData = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), routes));
 ```
 
-Use `single` or `batch` as `execution` and sign the digest with the current credential. It binds the chain, proxy, authority, redeeming caller, delegation nonce and all call parameters. An ordinary call consumes only `delegationNonce()`. The shared `updateNonce()` advances for each signer, implementation or transport change.
+To replace the signer at first use, encode `AccountModular.activateWithSigner(next, proof, routes)`. The successor supplies a raw proof over `AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)` with the pre-installation state, `keccak256(abi.encode(next))` and index zero. The successor signs the first UserOp. The [first-use tests](test/Authority.t.sol) construct both approvals independently.
 
-| Intent | Mode | Execution and updates |
-| --- | --- | --- |
-| Call an application | `bytes32(0)` | Use a nonzero gas limit and empty updates. A revert rolls back redemption. |
-| Run an atomic batch | `bytes32(bytes1(0x01))` | Sign the batch bytes with a nonzero gas limit and empty updates. The proxy calls its shared `execute` internally. |
-| Update only | `bytes32(0)` | Target the proxy with zero value and gas limit. Use `executeUpdates` as calldata and leave the context suffix empty. |
-| Try an application, optionally after a mandatory update | `bytes32(bytes2(0x0001))` | Target the application with a nonzero gas limit. Append any mandatory `executeUpdates` calldata to the context. A failed call emits `Redeemed` with `success = false`. |
+### Runtime changes
 
-Use one TRY permission to retain an update after application failure. Invalid authorization, failed setup, insufficient outer gas or a reverted outer transaction rolls everything back. Batch entries use consecutive delegation nonces and the authority resulting from preceding updates. A switch to another implementation or removal of the delegation module must be last. The [delegation tests](test/Account7710.t.sol) cover the wallet encoding and failure cases. Permission contexts are specific to this manager.
+To add Frames through a relayer, build a standalone update, have the current signer sign the digest, then submit the framed signature.
 
-### Frames transport
+```solidity
+bytes[] memory calls = new bytes[](1);
+AccountModular.Transport memory config = TransportConfigs.frames(moduleFrames, address(account));
+calls[0] = abi.encodeCall(AccountModular.installTransport, config);
+bytes memory change = abi.encodeCall(AccountUpdates.executeUpdates, (account.updateNonce(), calls));
+bytes32 digest = account.signedUpdateHash(change, deadline);
+// The signer returns rawSignature for digest.
+account.executeWithSignature(change, deadline, abi.encodePacked(uint16(rawSignature.length), rawSignature));
+```
 
-The [Frames receivers](src/transports/AccountFrames.sol) implement `verifyFrame`. They check the protocol caller and signed authority, then call [FrameClaims](src/transports/frames/FrameClaims.sol) statically with the current pair. The validator reads the current index, checks the allowed scope, verifies the claim over the transaction signature hash and permits one final SENDER self-call. The receiver delegates APPROVE to the helper in the proxy's context.
+To remove a module, set `calls[0] = abi.encodeCall(AccountModular.removeTransport, module)` and sign the new change. An authenticated self-call may invoke either management function directly. Removal clears the stored routes without calling the module. It works even if the module has disappeared. Removing the last module leaves signed updates available.
 
-Supply `FrameClaims(factory, helper, proof, secpVerifier, sphincsVerifier)` with separately deployed contracts. The last two arguments map the sample verifier addresses to proof formats in this transport only. Other verifiers can expose [frameClaim](src/transports/frames/IFrameVerifier.sol). An unresolved claim fails VERIFY. The constructor checks code presence. Verify the supplied bytecode before deployment.
+Read `transport(module)`, `transportFor(selector)` and `executorFor(caller)` on the proxy. Discover changes through `TransportInstalled` and `TransportRemoved`. The update nonce advances with every management operation. Removing the ERC-7710 module revokes both callbacks. Reinstalling it with the same manager preserves that manager’s per-account nonce. The new authority hash invalidates old permissions.
 
-The [model](test/FrameSetup.sol) follows [EIP-8141 at 7dbd3287](https://github.com/ethereum/EIPs/blob/7dbd3287/EIPS/eip-8141.md). Failed VERIFY unwinds DEFAULT deployment. Failed SENDER consumes the protocol nonce and reverts that call. Cancun tests model the new instructions and omit client fees and state-gas accounting. The [Yul helper](src/transports/frames/FrameHelper.yul) and [test creation code](test/fixtures/FrameCode.sol) are pinned to [9b9fda7](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895).
+The current authority is `keccak256(abi.encode(implementation, updateNonce, signer))`. The account also supports separate `updateSigners` and `updateImplementation` operations, or both signed together in that order. Each write advances the nonce. A signer update takes exactly one pair. A fresh pair requires its raw proof over `keyProofHash(keccak256(abi.encode(next)), 0)` in a one-element `abi.encode(bytes[] proofs)` suffix. An authenticated `migrate(implementation, initData)` self-call uses the same upgrade checks.
 
-## Local measurements
+## Protocol behavior
 
-The [benchmark](script/measure-first-use.sh) replays signed transactions on disposable Cancun Anvil snapshots with equal prefunding, a cold marker and no paymaster. Integrated values come from the [previous comparison](https://github.com/leekt/Bootloader/tree/b36c587).
+### ERC-4337
 
-| First use | Signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Integrated ECDSA | 1 | 248 | 1,184 | 1,284 | 361,625 |
-| Fixed ECDSA | 2 | 504 | 1,440 | 1,540 | 396,972 |
-| Modular ECDSA | 2 | 888 | 1,824 | 1,924 | 647,142 |
-| Integrated SPHINCS | 1 | 280 | 6,784 | 6,884 | 590,870 |
-| Fixed SPHINCS | 2 | 6,104 | 12,608 | 12,708 | 823,195 |
-| Modular SPHINCS | 2 | 6,488 | 12,992 | 13,092 | 1,075,798 |
+The [factory adapter](src/transports/FactoryAdapters.sol) accepts the configured SenderCreator. Sign setup first, include it in `initCode`, then sign the UserOp using the installed authority. The account has no scheme-specific retirement policy. Choose credentials suitable for every required signature. An unused installation approval has no expiry. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
 
-The modular cases install only Account4337 with the four routes from `TransportConfigs.erc4337`. They add 384 calldata bytes and about 250,000 gas on first use. Both designs use predeployed implementations and the same marker application.
+An ordinary UserOp signs `Execution(bytes32 state,bytes32 userOpHash)`. For an update, use the proxy's `validationUpdateHash(userOpHash, change)` and encode `"BL01" || uint32_be(change.length) || change || framedSignature`. Use empty `callData` for an update alone, including when removing ERC-4337 through itself.
 
-Each framed approval costs 67 bytes for ECDSA and 5,648 bytes for the pinned SPHINCS signer. Public bundler acceptance is unverified. The two-signature SPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit.
+For an application, use the [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) atomic batch `execute(bytes32(bytes1(0x01)), abi.encode(calls))`. Calls are nonempty, canonically encoded tuples of `(address target, uint256 value, bytes data)`. The supplied modules reject zero and self targets. A failed call reverts the entire batch.
 
-| Component | Runtime bytes |
-| --- | ---: |
-| Bootloader | 3,192 |
-| BootloaderFactory | 1,934 |
-| Account4337 | 10,721 |
-| Account7710 | 10,350 |
-| AccountDual | 11,291 |
-| AccountFrames | 8,619 |
-| AccountModular | 12,863 |
-| FrameClaims | 1,872 |
-| Each adapter | 790 |
+Mandatory updates commit in validation. Pending execution binds the implementation, module, UserOp hash and exact calldata. A pending call blocks further validation and reconfiguration. An application revert or out-of-gas error leaves the update and consumed authorization in place when the bundle settles. A failed mandatory update prevents application execution. A reverted bundle unwinds all changes.
 
-## Checks
+### Frames
 
-Use Foundry 1.9.0, Solidity 0.8.28 and the pinned submodules. The baseline script runs commit `22cc120f` in a temporary directory.
+Deploy `FrameClaims(helper, proof, secpVerifier, sphincsVerifier)` with separately deployed dependencies, then deploy `TransportFrames(frameClaims)`. During static VERIFY, [FrameClaims](src/transports/frames/FrameClaims.sol) reads the calling proxy's signer, resolves its claim, checks scope and permits one final SENDER self-call. Custom verifiers can expose [frameClaim](src/transports/frames/IFrameVerifier.sol). An unresolved claim fails verification.
+
+The [Cancun model](test/helpers/FrameSetup.sol) follows [EIP-8141 at 7dbd3287](https://github.com/ethereum/EIPs/blob/7dbd3287/EIPS/eip-8141.md). A failed VERIFY unwinds DEFAULT deployment. A failed SENDER consumes the protocol nonce and reverts that call. The model omits client fees and state-gas accounting. The [helper](src/transports/frames/FrameHelper.yul) and [test creation code](test/fixtures/FrameCode.sol) come from [9b9fda7](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895).
+
+### ERC-7710
+
+Deploy [DelegationManager](src/transports/DelegationManager.sol) once. Each account owner can register it as an executor using `TransportConfigs.erc7710(module7710, address(manager))`. The delegate calls [`redeemDelegations`](https://eips.ethereum.org/EIPS/eip-7710) on the manager. The manager verifies the current ERC-7913 signer, consumes `delegationNonce(proxy)` in its own storage and calls the proxy. The application sees the proxy as `msg.sender`.
+
+**Choosing a manager grants execution authority.** The [module](src/transports/Transport7710.sol) checks the caller against `executorFor(msg.sender)`. The manager is responsible for verifying the permission. The supplied manager accepts exact, single-use permissions. Its context format is specific to this PoC.
+
+| Signed callback | Supported actions |
+| --- | --- |
+| [`execute`](https://eips.ethereum.org/EIPS/eip-7821) (`0xe9ae5c53`) | Atomic batch only. Registering the manager as executor is sufficient. |
+| [`executeFromExecutor`](https://eips.ethereum.org/EIPS/eip-7579#execution-behavior) (`0xd691c964`) | Single call or atomic batch. Register this selector on the same module. The callback returns one result per call. |
+
+For a batch, use `mode = bytes32(bytes1(0x01))`, `execution = abi.encode(calls)`, a nonzero gas limit and empty `updates`. Both callbacks reject empty batches, noncanonical encodings, zero addresses and self targets. For singles, encode `target[20] || value[32] || calldata`.
+
+1. Choose the callback and get the digest below. Use the EIP-712 domain `Bootloader`, version `1`, the current chain ID and **the manager address** as `verifyingContract`. The signed message includes the proxy, current authority hash, redeemer, per-account manager nonce, callback, mode, execution, deadline, gas limit and updates.
+2. Sign the digest with the account's current signer. Pack the permission as shown below. The redeemer submits the three matching arrays to the manager.
+
+```solidity
+bytes32 digest = manager.delegationHash(proxy, redeemer, callback, mode, execution, deadline, gasLimit, updates);
+// Sign digest off chain, then pack the 20-byte proxy, 4-byte selector and two uint256 fields.
+bytes memory context = abi.encodePacked(
+    proxy, callback, deadline, gasLimit, uint16(rawSignature.length), rawSignature, updates
+);
+bytes[] memory contexts = new bytes[](1);
+bytes32[] memory modes = new bytes32[](1);
+bytes[] memory executions = new bytes[](1);
+(contexts[0], modes[0], executions[0]) = (context, mode, execution);
+manager.redeemDelegations(contexts, modes, executions);
+```
+
+| Single mode | Behavior |
+| --- | --- |
+| `bytes32(0)` | A failed call reverts redemption. For a mandatory update alone, target the proxy with zero value and gas limit, encode `executeUpdates` as calldata and leave the update suffix empty. |
+| `bytes32(bytes2(0x0001))` | TRY permits a failed external application. An optional `executeUpdates` suffix runs first as a mandatory self-call. The manager then calls `executeFromExecutor` in default single mode with the signed gas limit and records success or failure in `Redeemed`. |
+
+The application gas limit includes the proxy and module. A failed TRY callback retains the update and consumed permission when the transaction settles. Missing routes, failed mandatory updates, insufficient outer gas or a later failed redemption revert the whole batch. A switch of implementation or revocation of the manager must be last. A TRY follow-up requires the same module and manager to remain installed. See the [delegation tests](test/Transport7710.t.sol).
+
+## Local checks
+
+Use Foundry 1.9.0 and Solidity 0.8.28 with the pinned libraries.
 
 ```sh
-git submodule update --init lib/lean-account lib/bunker lib/leekt-bunker lib/oz-bunker
+git submodule update --init lib/lean-account
 git -C lib/lean-account submodule update --init
-git -C lib/bunker submodule update --init contracts/lib/openzeppelin-contracts
 forge fmt --check
 forge test -vv
 forge build --sizes
 ./script/check-boundaries.sh
 ./script/measure-first-use.sh
-./script/check-baseline.sh
 ```
+
+The [benchmark](script/measure-first-use.sh) replays signed first-use transactions through [EntryPoint v0.9](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) on a disposable Cancun Anvil node. Each case installs the ERC-4337 module and runs one marker call with no paymaster. Public bundler acceptance is unverified.
+
+| Signer | Signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ECDSA | 2 | 856 | 1,792 | 1,892 | 604,098 |
+| SPHINCS | 2 | 6,456 | 12,960 | 13,060 | 1,033,179 |
+
+Each framed approval is 67 bytes for ECDSA or 5,648 bytes for SPHINCS. The SPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit.
+
+| Contract | Runtime bytes |
+| --- | ---: |
+| Bootloader | 3,192 |
+| BootloaderFactory | 1,934 |
+| AccountModular | 12,378 |
+| Transport4337 | 5,061 |
+| Transport7710 | 3,128 |
+| DelegationManager | 4,198 |
+| TransportFrames | 1,943 |
+| FrameClaims | 1,937 |
+| Each factory adapter | 790 |

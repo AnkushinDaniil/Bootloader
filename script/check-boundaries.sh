@@ -13,43 +13,62 @@ check_unit() {
 frames='[Ff]rame'
 aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthLib'
 batch='ERC7821|BatchExecutionLib'
-schemes='SlotDerivation\.sol|src/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
+schemes='SlotDerivation\.sol|src/auth/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
 methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signers\('
 delegation='redeemDelegations|delegationNonce|delegationHash|supportsDelegationMode'
-management='installTransport|removeTransport|activateWithTransports|transportFor|executorFor'
-transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
+management='installTransport|removeTransport|activate|transportFor|executorFor'
+transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executeFromExecutor|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
-  check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/(transports/|AccountUpdates)|ERC7710" "$methods|$transport_methods"
+  check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/(transports/|AccountUpdates|AccountModular)|ERC7710" "$methods|$transport_methods"
 done
 check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods"
-check_unit TransportAccount TransportAccount "$frames|$aa|$schemes|Account4337|Account7710" "$frames|$methods|$delegation|$management|entryPoint|validateUserOp"
-check_unit AccountModular AccountModular "$frames|$aa|$schemes|Account4337|Account7710|AccountDual|TransportConfigs" "$frames|$methods|$delegation|entryPoint|validateUserOp|isValidSignature"
-for receiver in Account4337 Account7710 AccountFrames AccountDual AccountModular; do
+check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
+# Only one concrete contract in src can serve as the proxy's installed implementation.
+implementations=$(jq -r '
+  select((.bytecode.object | length) > 2 and .methodIdentifiers["proxiableUUID()"] != null)
+  | .metadata.settings.compilationTarget | to_entries[]
+  | select(.key | startswith("src/")) | [.key, .value] | @tsv
+' out/*.sol/*.json | while read -r source contract; do
+  if [[ -f "$source" ]]; then echo "$contract"; fi
+done)
+[[ "$implementations" == AccountModular ]] || { echo "Expected AccountModular only, found $implementations" >&2; exit 1; }
+jq -e '
+  .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
+  .methodIdentifiers["supportsExecutionMode(bytes32)"] == "d03c7914" and
+  .methodIdentifiers["proxiableUUID()"] == "52d1902d" and
+  .methodIdentifiers["installTransport((address,bytes4[],address))"] != null and
+  .methodIdentifiers["activate(bytes32,(address,bytes4[],address)[])"] != null and
+  .methodIdentifiers["removeTransport(address)"] != null
+' out/AccountModular.sol/AccountModular.json >/dev/null
+
+# Each transport exposes only its protocol methods and the shared execution entry point.
+module_sources="$schemes|src/(AccountModular|AccountUpdates|Bootloader|auth/KeyConfig|auth/AccountAuth)"
+module_methods="$management|proxiableUUID|migrate|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signer\(|authorityHash"
+check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710" "$module_methods|$frames|$delegation"
+check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager" "$module_methods|$frames|$delegation|validateUserOp|entryPoint|isValidSignature"
+check_unit DelegationManager DelegationManager "$module_sources|$frames|$aa|/Transport(4337|7710)?\.sol" "$module_methods|$frames|validateUserOp|entryPoint|^execute"
+check_unit TransportFrames TransportFrames "$module_sources|$aa|/Frame(Claims|Code)\.sol|Transport7710" "$module_methods|$delegation|validateUserOp|entryPoint|frameClaim"
+for module in Transport4337 Transport7710 TransportFrames; do
   jq -e '
     .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
-    .methodIdentifiers["supportsExecutionMode(bytes32)"] == "d03c7914"
-  ' "out/$receiver.sol/$receiver.json" >/dev/null
+    (all(.abi[]; .type != "fallback" and .type != "receive"))
+  ' "out/$module.sol/$module.json" >/dev/null
 done
 # An installed route must never be shadowed by a native function on the router.
-reserved=$(sed -n '/function _reserved(/,/^    }/p' src/transports/AccountModular.sol)
+reserved=$(sed -n '/function _reserved(/,/^    }/p' src/AccountModular.sol)
 while read -r method; do
   [[ "$reserved" == *"this.$method.selector"* ]] || {
     echo "Missing reserved router selector for $method" >&2
     exit 1
   }
 done < <(jq -r '.abi[] | select(.type == "function") | .name' out/AccountModular.sol/AccountModular.json)
-check_unit Account4337 Account4337 "$frames|$schemes|Account7710" "$frames|$methods|$delegation"
-check_unit Account7710 Account7710 "$frames|$aa|$schemes|Account4337" "$frames|$methods|validateUserOp|entryPoint|isValidSignature"
 check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch" "$frames|$methods"
 for verifier in Secp256k1Verifier SphincsVerifier; do
   check_unit Verifiers "$verifier" "$frames" "$frames"
 done
-# Frames receivers only know the transport interface. Resolution runs in an external static call.
-check_unit AccountFrames AccountFrames "$aa|$schemes|/Frame(Claims|Code)\.sol|Account7710" "$methods|$delegation|validateUserOp|entryPoint|frameClaim"
-check_unit AccountDual AccountDual "$schemes|/Frame(Claims|Code)\.sol|Account7710" "$methods|$delegation|frameClaim"
-check_unit FrameClaims FrameClaims "$aa|$batch|$schemes|/FrameCode\.sol" '^$'
+check_unit FrameClaims FrameClaims "$module_sources|$aa|$batch|/FrameCode\.sol" '^$'
 jq -e '
   (.methodIdentifiers == {
      "setSigner((address,bytes))":"0c5e8ffc",
@@ -60,6 +79,12 @@ jq -e '
   .methodIdentifiers["updateSigners((address,bytes)[])"] == "fa5726a1" and
   .methodIdentifiers["updateImplementation(address,bytes)"] == "b69cbd4c"
 ' out/AccountUpdates.sol/AccountUpdates.json >/dev/null
-jq -e '.methodIdentifiers["redeemDelegations(bytes[],bytes32[],bytes[])"] == "cef6d209"' \
-  out/Account7710.sol/Account7710.json >/dev/null
-echo "Passed the Bootloader ABI, update selectors and verifier, factory and transport dependency checks."
+jq -e '.methodIdentifiers == {
+    "execute(bytes32,bytes)": "e9ae5c53",
+    "executeFromExecutor(bytes32,bytes)": "d691c964"
+}' out/Transport7710.sol/Transport7710.json >/dev/null
+jq -e '
+  .methodIdentifiers["redeemDelegations(bytes[],bytes32[],bytes[])"] == "cef6d209" and
+  .methodIdentifiers["delegationNonce(address)"] == "94b7175c"
+' out/DelegationManager.sol/DelegationManager.json >/dev/null
+echo "Passed the Bootloader, modular account, transport, verifier and factory boundary checks."

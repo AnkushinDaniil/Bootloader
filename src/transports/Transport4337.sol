@@ -14,47 +14,41 @@ import {
     PENDING_CALLER_SLOT,
     PENDING_EXECUTION_SLOT
 } from "../Constants.sol";
-import {BootloaderFactory} from "../BootloaderFactory.sol";
-import {TransportAccount} from "./TransportAccount.sol";
+import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {Transport} from "./Transport.sol";
 
 /// @notice EntryPoint v0.9. Updates commit in validation. Only the application reaches execute.
-contract Account4337 is TransportAccount, IAccount {
+contract Transport4337 is Transport, IAccount {
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
     using TransientSlot for bytes32;
-
-    error PendingExecution();
-
-    constructor(BootloaderFactory source) TransportAccount(source) {}
 
     function entryPoint() public pure returns (IEntryPoint) {
         return IEntryPoint(ENTRY_POINT_V09);
     }
 
-    function _idle() internal view override {
-        require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
-    }
-
     function validationUpdateHash(bytes32 userOpHash, bytes calldata execution) public view returns (bytes32) {
         return _typed(
             keccak256(
-                abi.encode(VALIDATION_TYPEHASH, UPDATE_VERSION, authorityHash(), userOpHash, keccak256(execution))
+                abi.encode(
+                    VALIDATION_TYPEHASH, UPDATE_VERSION, _account().authorityHash(), userOpHash, keccak256(execution)
+                )
             )
         );
     }
 
     function executionHash(bytes32 userOpHash) public view returns (bytes32) {
-        return _typed(keccak256(abi.encode(EXECUTION_TYPEHASH, authorityHash(), userOpHash)));
+        return _typed(keccak256(abi.encode(EXECUTION_TYPEHASH, _account().authorityHash(), userOpHash)));
     }
 
     function validateUserOp(PackedUserOperation calldata op, bytes32 userOpHash, uint256 missingFunds)
         external
+        onlyDelegateCall
         returns (uint256 result)
     {
         require(
             msg.sender == ENTRY_POINT_V09 && msg.sender.code.length != 0 && op.sender == address(this), Unauthorized()
         );
-        _idle();
         result = _validate(op, userOpHash);
         if (missingFunds != 0) {
             (bool paid,) = payable(msg.sender).call{value: missingFunds}("");
@@ -72,36 +66,32 @@ contract Account4337 is TransportAccount, IAccount {
             if (!_valid(validationUpdateHash(hash, execution), sig[end:])) return 1;
             _apply(execution);
             if (op.callData.length == 0) return 0;
-            // Other transports also implement ERC-7821. The new receiver must accept this EntryPoint.
-            if (ERC1967Utils.getImplementation() != SELF) {
-                require(
-                    this.entryPoint() == entryPoint() && this.supportsExecutionMode(ATOMIC_BATCH_MODE),
-                    InvalidApplication()
-                );
-            }
+            // A nonempty follow-up must still reach this same transport after any update.
+            require(
+                _account().transportFor(msg.sig) == SELF && _account().executorFor(msg.sender) == SELF
+                    && IERC7821(address(this)).supportsExecutionMode(ATOMIC_BATCH_MODE),
+                InvalidApplication()
+            );
         } else {
             if (!_valid(executionHash(hash), sig)) return 1;
         }
-        _checkedBatch(op.callData);
+        _checkedBatch(op.callData, IERC7821.execute.selector);
         // Bind the capability to the implementation that will actually receive EntryPoint's call.
         PENDING_CALLER_SLOT.asAddress().tstore(msg.sender);
         PENDING_EXECUTION_SLOT.asBytes32()
-            .tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(op.callData))));
+            .tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), SELF, hash, keccak256(op.callData))));
         return 0;
     }
 
-    function _authorizeExecution() internal view virtual override {
+    function _authorizeExecution() internal view override {
         require(msg.sender == ENTRY_POINT_V09, Unauthorized());
         bytes32 hash = entryPoint().getCurrentUserOpHash();
-        // When installed as a transport, SELF is the module and the implementation is the router.
-        bytes32 expected = keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(msg.data)));
+        bytes32 expected = keccak256(abi.encode(ERC1967Utils.getImplementation(), SELF, hash, keccak256(msg.data)));
         require(hash != 0 && PENDING_EXECUTION_SLOT.asBytes32().tload() == expected, Unauthorized());
     }
 
     function _afterExecution() internal override {
-        if (msg.sender == ENTRY_POINT_V09) {
-            PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
-            PENDING_CALLER_SLOT.asAddress().tstore(address(0));
-        }
+        PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
+        PENDING_CALLER_SLOT.asAddress().tstore(address(0));
     }
 }

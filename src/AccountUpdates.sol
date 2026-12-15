@@ -5,10 +5,10 @@ import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC18
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {KEY_PROOF_TYPEHASH, SIGNED_UPDATE_TYPEHASH} from "./Constants.sol";
-import {AccountAuth, IAuthority} from "./AccountAuth.sol";
-import {Signer, SignerLib} from "./Signer.sol";
+import {AccountAuth, IAuthority} from "./auth/AccountAuth.sol";
+import {Signer, SignerLib} from "./auth/Signer.sol";
 
-/// @dev Shared by the installed accounts. No ongoing operation calls the Bootloader.
+/// @dev Signer and implementation updates for the installed account.
 abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IAuthority {
     error Unauthorized();
     error InvalidUpdates();
