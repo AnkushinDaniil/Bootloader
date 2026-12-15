@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Replay the four signed test transactions on a disposable local Cancun node.
+# Replay the two signed test transactions on a disposable local Cancun node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -44,20 +44,21 @@ anvil_rpc anvil_setCode "$ep" "$(jq -r .bytecode.object out/EntryPoint.sol/Entry
 anvil_rpc anvil_setCode "$ep" "$(install_code "$ep" 0x)" >/dev/null
 creator=$(cast call --rpc-url "$url" "$ep" 'senderCreator()(address)')
 [[ "$creator" == "$(jq -r .senderCreator examples/vectors.json)" ]]
-deploy_deterministic BootloaderFactory BootloaderFactory >/dev/null
-issuer=$(deploy_deterministic CanonicalDeployer CanonicalDeployer)
-core=$(cast call --rpc-url "$url" "$issuer" 'implementation()(address)')
-deploy_deterministic Account4337 Account4337 "$(cast abi-encode 'f(address)' "$core")" >/dev/null
+issuer=$(deploy_deterministic BootloaderFactory BootloaderFactory)
+[[ "$(cast to-checksum "$issuer")" == "$(jq -r .factory examples/vectors.json)" ]]
+core=$(cast call --rpc-url "$url" "$issuer" 'bootloader()(address)')
+[[ "$core" == "$(jq -r .bootloader examples/vectors.json)" ]]
+deploy_deterministic Account4337 Account4337 "$(cast abi-encode 'f(address)' "$issuer")" >/dev/null
 deploy_deterministic FactoryAdapters Factory4337 "$(cast abi-encode 'f(address,address)' "$issuer" "$creator")" >/dev/null
 
 topic=$(cast keccak 'UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)')
 printf '%-27s %9s %9s %9s %10s %10s\n' Profile InitCode UserOp HandleOps TxGas EventGas
-for profile in IntegratedECDSA PrototypeECDSA IntegratedLeanSphincs PrototypeLeanSphincs; do
+for profile in ECDSA LeanSphincs; do
   snapshot=$(anvil_rpc evm_snapshot | jq -r .)
   jq -r --arg test "test$profile()" '.[].test_results[$test].decoded_logs[]' "$work/tests.json" > "$work/fields"
   read_benchmark_field() { awk -v key="$1" '$1==key {print $NF}' "$work/fields"; }
   marker=$(read_benchmark_field marker)
-  anvil_rpc anvil_setCode "$marker" "$(jq -r .deployedBytecode.object out/PrototypeSetup.sol/Marker.json)" >/dev/null
+  anvil_rpc anvil_setCode "$marker" "$(jq -r .deployedBytecode.object out/AccountSetup.sol/Marker.json)" >/dev/null
   anvil_rpc anvil_setBalance "$(read_benchmark_field proxy)" 0x4563918244f40000 >/dev/null
   anvil_rpc anvil_setBalance "$(read_benchmark_field payer)" 0xde0b6b3a7640000 >/dev/null
   anvil_rpc anvil_setBalance 0x0000000000000000000000000000000000b00001 0xde0b6b3a7640000 >/dev/null
@@ -68,7 +69,7 @@ for profile in IntegratedECDSA PrototypeECDSA IntegratedLeanSphincs PrototypeLea
   event=$(jq -er --arg topic "$topic" '.logs[] | select(.topics[0] == $topic) | .data' "$work/receipt")
   [[ "${event:129:1}" == 1 && $((16#${event:194:64})) == "$(read_benchmark_field UserOperationEvent)" ]]
   [[ "$(cast call --rpc-url "$url" "$marker" 'hits()(uint256)')" == 1 ]]
-  if [[ "$profile" == PrototypeECDSA ]]; then
+  if [[ "$profile" == ECDSA ]]; then
     # EntryPoint itself reads the clock. Its children must not use the direct relay deadline path.
     anvil_rpc debug_traceTransaction "$hash" '{"disableMemory":true,"disableStack":true,"disableStorage":true}' |
       jq -e '[.structLogs[] | select(.depth > 1) | .op] as $ops |

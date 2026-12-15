@@ -1,51 +1,37 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {Signer} from "../Signer.sol";
+import {Signer, Signers} from "../Signer.sol";
 import {LeanSetup} from "../LeanAuth.sol";
-import {AccountUpdates} from "../core/AccountUpdates.sol";
-import {CanonicalBootloader} from "../core/CanonicalBootloader.sol";
+import {BootloaderFactory} from "../BootloaderFactory.sol";
+import {AccountUpdates} from "../AccountUpdates.sol";
 
-/// @dev Same verifier identities, storage and update logic in every installed account.
+/// @dev The approved receiver prepares the proxy while it still has its original authority.
 abstract contract TransportAccount is AccountUpdates {
-    CanonicalBootloader private immutable CORE;
+    address private immutable FACTORY;
 
-    constructor(CanonicalBootloader source)
-        AccountUpdates(LeanSetup.Verifiers(source.ecdsaVerifier(), source.leanSphincsVerifier(), source.oneTime()))
+    constructor(BootloaderFactory factory)
+        AccountUpdates(LeanSetup.Verifiers(factory.ecdsaVerifier(), factory.leanSphincsVerifier(), factory.oneTime()))
     {
-        CORE = source;
+        FACTORY = address(factory);
     }
 
-    // Use the same update bytecode in every implementation. No general fallback and no
-    // caller-selected delegatecall. msg.sender, msg.data (including proofs) and storage
-    // are preserved. Each selector authenticates in the core after the local idle check.
-    function _forwardUpdate() private {
-        _idle();
-        Address.functionDelegateCall(address(CORE), msg.data);
+    modifier firstUse() {
+        require(_activation().value == 0 && updateNonce() == 0, AlreadyInitialized());
+        require(msg.sender == FACTORY, Unauthorized());
+        _;
+        // The Bootloader advances the epoch once for the implementation switch.
+        _activation().value = keccak256(abi.encode(SELF, updateNonce() + 1, Signers.layout().signers));
     }
 
-    function updateSigners(Signer[] calldata) external override {
-        _forwardUpdate();
-    }
-
-    function updateImplementation(address, bytes calldata) external override {
-        _forwardUpdate();
-    }
-
-    function executeUpdates(uint256, bytes[] calldata) external override {
-        _forwardUpdate();
-    }
-
-    function executeWithSignature(bytes calldata, uint256, bytes calldata) external override {
-        _forwardUpdate();
-    }
-
-    /// @notice Confirm the effective signer set and record the first installed authority exactly once.
-    function activate(bytes32 expectedSigners) external onlySelf {
-        require(_activation().value == 0, AlreadyInitialized());
+    function activate(bytes32 expectedSigners) external firstUse {
+        require(!_hasOneTime(), RotationRequired());
         require(expectedSigners == signersHash() && msg.data.length == 36, InvalidSetup());
-        _activation().value = authorityHash();
+    }
+
+    function activateWithSigners(Signer[] calldata next, bytes[] calldata proofs) external firstUse {
+        _replace(next, proofs);
+        emit SignersUpdated(++_nonce().value, keccak256(abi.encode(next)));
     }
 
     function initialAuthority() external view returns (bytes32) {

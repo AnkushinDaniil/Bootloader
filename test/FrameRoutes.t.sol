@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameModel} from "../FrameModel.sol";
-import {LeanAuth} from "../../src/LeanAuth.sol";
-import {FrameLogic} from "../../src/FrameLogic.sol";
-import {AccountUpdates} from "../../src/core/AccountUpdates.sol";
-import {FramesSupport} from "../../src/transports/AccountFrames.sol";
+import {FrameModel} from "./FrameModel.sol";
+import {LeanAuth} from "../src/LeanAuth.sol";
+import {FrameLogic} from "../src/FrameLogic.sol";
+import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {FramesSupport} from "../src/transports/AccountFrames.sol";
 import {FrameSetup} from "./FrameSetup.sol";
 
 contract CrossChainDeploymentTest is FrameSetup {
@@ -70,7 +70,7 @@ contract FrameRoutesTest is FrameSetup {
         _direct(address(dual));
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signersHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x7ebac25a2dadfdd42c58236ba74fd013f21ab0346fe548943681110dff3b1843);
+        assertEq(_frameHash(req), 0xdb9608c48bde0dc68bd96f7210c41020e02233044e06e3ceb972862010f02ee5);
     }
 
     function testStaticVerificationCannotConsumeOneTimeAuthority() public {

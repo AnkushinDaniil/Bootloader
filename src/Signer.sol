@@ -32,12 +32,3 @@ library Signers {
         return signer.key.length != 0 && SignatureChecker.isValidSignatureNow(credential(signer), digest, signature);
     }
 }
-
-/// @dev Optional ERC-165 extension. The signed destination may constrain setup and
-/// commit to its effective signer representation before the proxy slot changes.
-interface IBootloaderHandoff {
-    function previewHandoff(Signer[] calldata signers, bool paired, bytes calldata initData)
-        external
-        view
-        returns (address implementation, bytes32 signersHash);
-}

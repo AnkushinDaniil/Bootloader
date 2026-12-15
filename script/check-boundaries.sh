@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the transitive compilation inputs and the inherited public surface.
+# Check transitive compilation inputs, inherited methods and the absence of a fallback.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 forge build --offline -q
@@ -12,22 +12,18 @@ check_unit() {
 }
 frames='[Ff]rame'
 aa='account-abstraction|EntryPoint|ERC7821|BatchExecutionLib|TransientAuthLib'
-integrated='src/(integrated/|Bootloader|UpdateManager|handoffs/)|ERC7710|LeanAccount.sol|BunkerAccount.sol'
 transport_methods='validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executionHash|supportsExecutionMode|redeemDelegations|isValidSignature|executeWithAction'
-for unit in CanonicalBootloader CanonicalDeployer DeployCanonical; do
+for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
-  if [[ "$unit" == DeployCanonical ]]; then file=DeployCanonical.s; fi
-  check_unit "$file" "$unit" "$frames|$aa|$integrated|src/transports/" "$transport_methods"
+  if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
+  check_unit "$file" "$unit" "$frames|$aa|src/(transports/|AccountUpdates)|ERC7710" "$transport_methods"
 done
-check_unit Account4337 Account4337 "$frames|$integrated" "$frames"
-check_unit AccountFrames AccountFrames "$aa|$integrated" 'validateUserOp|entryPoint|^execute\(|supportsExecutionMode'
+check_unit Account4337 Account4337 "$frames" "$frames"
+check_unit AccountFrames AccountFrames "$aa" 'validateUserOp|entryPoint|^execute\(|supportsExecutionMode'
 jq -e '
-  (.methodIdentifiers | keys) == ([
-    "authorityHash()", "ecdsaVerifier()", "executeUpdates(uint256,bytes[])",
-    "executeWithSignature(bytes,uint256,bytes)", "initialize((address,bytes)[])",
-    "install(address,bytes,bytes)", "isRetired(address)", "keyProofHash(bytes32,uint256)",
-    "leanSphincsVerifier()", "oneTime()", "proxiableUUID()", "signedUpdateHash(bytes,uint256)",
-    "signers()", "signersHash()", "updateImplementation(address,bytes)", "updateNonce()",
-    "updateSigners((address,bytes)[])", "verifierSetHash()"
-  ] | sort)' out/CanonicalBootloader.sol/CanonicalBootloader.json >/dev/null
-echo "Passed canonical build, deploy script, selectors and single-transport dependency checks."
+  (.methodIdentifiers == {
+     "setSigners((address,bytes)[])":"2be7fe01",
+     "migrate(address,address,bytes,bytes)":"cdf39753"
+  }) and (all(.abi[]; .type != "fallback" and .type != "receive"))
+' out/Bootloader.sol/Bootloader.json >/dev/null
+echo "Passed the two-function Bootloader ABI, factory, deployment script and transport dependency checks."

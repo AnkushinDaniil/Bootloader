@@ -9,15 +9,15 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
-import {Signer} from "../../src/Signer.sol";
-import {CanonicalBootloader} from "../../src/core/CanonicalBootloader.sol";
-import {CanonicalDeployer} from "../../src/core/CanonicalDeployer.sol";
-import {AccountUpdates} from "../../src/core/AccountUpdates.sol";
-import {TransportAccount} from "../../src/transports/TransportAccount.sol";
-import {Account4337} from "../../src/transports/Account4337.sol";
-import {FrameClaims, AccountFrames} from "../../src/transports/AccountFrames.sol";
-import {AccountDual} from "../../src/transports/AccountDual.sol";
-import {FactoryAdapter, Factory4337, FactoryFrames} from "../../src/transports/FactoryAdapters.sol";
+import {Signer} from "../src/Signer.sol";
+import {Bootloader} from "../src/Bootloader.sol";
+import {BootloaderFactory} from "../src/BootloaderFactory.sol";
+import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {TransportAccount} from "../src/transports/TransportAccount.sol";
+import {Account4337} from "../src/transports/Account4337.sol";
+import {FrameClaims, AccountFrames} from "../src/transports/AccountFrames.sol";
+import {AccountDual} from "../src/transports/AccountDual.sol";
+import {FactoryAdapter, Factory4337, FactoryFrames} from "../src/transports/FactoryAdapters.sol";
 
 contract Marker {
     uint256 public hits;
@@ -40,7 +40,7 @@ contract Marker {
 }
 
 /// @dev Client encoders here intentionally construct the counterfactual typed hashes locally.
-abstract contract PrototypeSetup is Test {
+abstract contract AccountSetup is Test {
     address internal constant EP = 0x433709009B8330FDa32311DF1C2AFA402eD8D009;
     address internal constant BUNDLER = address(0xb00001);
     address internal constant FRAME_CALLER = address(0xaa);
@@ -49,8 +49,8 @@ abstract contract PrototypeSetup is Test {
     uint256 internal constant DEADLINE = type(uint48).max;
     bytes32 internal constant BASIC = bytes32(bytes1(0x01));
     EntryPoint internal ep;
-    CanonicalDeployer internal issuer;
-    CanonicalBootloader internal core;
+    BootloaderFactory internal issuer;
+    Bootloader internal core;
     Account4337 internal only4337;
     AccountDual internal dual;
     AccountFrames internal onlyFrames;
@@ -75,8 +75,8 @@ abstract contract PrototypeSetup is Test {
             CREATE2_FACTORY,
             hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3"
         );
-        issuer = CanonicalDeployer(_deploy("CanonicalDeployer.sol:CanonicalDeployer", ""));
-        core = issuer.implementation();
+        issuer = BootloaderFactory(_deploy("BootloaderFactory.sol:BootloaderFactory", ""));
+        core = issuer.bootloader();
         marker = new Marker();
         owner = vm.addr(OWNER_KEY);
         other = vm.addr(OTHER_KEY);
@@ -86,7 +86,7 @@ abstract contract PrototypeSetup is Test {
     }
 
     function _setup4337() internal {
-        only4337 = Account4337(payable(_deploy("Account4337.sol:Account4337", abi.encode(core))));
+        only4337 = Account4337(payable(_deploy("Account4337.sol:Account4337", abi.encode(issuer))));
         vm.setNonce(EP, 1);
         deployCodeTo("EntryPoint.sol:EntryPoint", EP);
         ep = EntryPoint(payable(EP));
@@ -95,7 +95,7 @@ abstract contract PrototypeSetup is Test {
     }
 
     function _setupFrames() internal virtual {
-        claims = FrameClaims(_deploy("AccountFrames.sol:FrameClaims", abi.encode(core)));
+        claims = FrameClaims(_deploy("AccountFrames.sol:FrameClaims", abi.encode(issuer)));
         onlyFrames = AccountFrames(payable(_deploy("AccountFrames.sol:AccountFrames", abi.encode(claims))));
         adapterFrames = FactoryFrames(_deploy("FactoryAdapters.sol:FactoryFrames", abi.encode(issuer)));
     }
@@ -110,12 +110,12 @@ abstract contract PrototypeSetup is Test {
 
     function _list(address who) internal view returns (Signer[] memory list) {
         list = new Signer[](1);
-        list[0] = Signer(core.ecdsaVerifier(), abi.encodePacked(who));
+        list[0] = Signer(issuer.ecdsaVerifier(), abi.encodePacked(who));
     }
 
     function _once(address who) internal view returns (Signer[] memory list) {
         list = _list(who);
-        list[0].verifier = core.oneTime();
+        list[0].verifier = issuer.oneTime();
     }
 
     function _target() internal view returns (address) {
@@ -179,11 +179,7 @@ abstract contract PrototypeSetup is Test {
         return abi.encodeCall(TransportAccount.activate, keccak256(abi.encode(installed)));
     }
 
-    function _setup(address target) internal view returns (bytes memory) {
-        return _single(0, _code(target, _activate(_list(owner))));
-    }
-
-    function _installationHash(address route, Signer[] memory initial, bytes memory execution)
+    function _installationHash(address route, Signer[] memory initial, address target, bytes memory initData)
         internal
         view
         returns (bytes32)
@@ -193,23 +189,24 @@ abstract contract PrototypeSetup is Test {
             issuer.getAddress(initial),
             keccak256(
                 abi.encode(
-                    keccak256("Install(bytes32 state,address route,bytes execution)"),
+                    keccak256("Migrate(bytes32 state,address route,address implementation,bytes initData)"),
                     state,
                     route,
-                    keccak256(execution)
+                    target,
+                    keccak256(initData)
                 )
             )
         );
     }
 
-    function _approval(address route, bytes memory setup) internal view returns (bytes memory) {
-        return _sig(OWNER_KEY, _installationHash(route, _list(owner), setup));
+    function _approval(address route, address target, bytes memory initData) internal view returns (bytes memory) {
+        return _sig(OWNER_KEY, _installationHash(route, _list(owner), target, initData));
     }
 
     function _direct(address target) internal {
-        bytes memory setup = _setup(target);
-        bytes memory approval = _approval(address(this), setup);
-        assertEq(issuer.createAndMigrate(_list(owner), setup, approval), proxy);
+        bytes memory initData = _activate(_list(owner));
+        bytes memory approval = _approval(address(this), target, initData);
+        assertEq(issuer.createAndMigrate(_list(owner), target, initData, approval), proxy);
         assertEq(_target(), target);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
@@ -252,11 +249,12 @@ abstract contract PrototypeSetup is Test {
 
     function _firstOp() internal view returns (PackedUserOperation memory op) {
         Signer[] memory initial = _list(owner);
-        bytes memory setup = _setup(address(only4337));
+        bytes memory setup = _activate(initial);
         // The installation signature goes into initCode BEFORE the UserOp hash exists.
-        bytes memory approval = _approval(address(adapter4337), setup);
+        bytes memory approval = _approval(address(adapter4337), address(only4337), setup);
         bytes memory initCode = abi.encodePacked(
-            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (initial, setup, approval))
+            address(adapter4337),
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), setup, approval))
         );
         op = _op(proxy, initCode, _mark());
         bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), initial));

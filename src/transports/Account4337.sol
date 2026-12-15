@@ -8,7 +8,7 @@ import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {BatchExecutionLib} from "leekt/lib/BatchExecutionLib.sol";
-import {CanonicalBootloader} from "../core/CanonicalBootloader.sol";
+import {BootloaderFactory} from "../BootloaderFactory.sol";
 import {TransportAccount} from "./TransportAccount.sol";
 
 /// @notice EntryPoint v0.9. Updates commit in validation. Only the application reaches execute.
@@ -26,7 +26,7 @@ contract Account4337 is TransportAccount, IAccount, IERC7821 {
     error InvalidApplication();
     error PendingExecution();
 
-    constructor(CanonicalBootloader source) TransportAccount(source) {}
+    constructor(BootloaderFactory source) TransportAccount(source) {}
 
     function _idle() internal view override {
         require(PENDING.tload() == 0, PendingExecution());

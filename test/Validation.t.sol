@@ -5,12 +5,12 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
-import {AccountUpdates} from "../../src/core/AccountUpdates.sol";
-import {Account4337} from "../../src/transports/Account4337.sol";
-import {LeanAuth} from "../../src/LeanAuth.sol";
-import {Marker, PrototypeSetup} from "./PrototypeSetup.sol";
+import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {Account4337} from "../src/transports/Account4337.sol";
+import {LeanAuth} from "../src/LeanAuth.sol";
+import {Marker, AccountSetup} from "./AccountSetup.sol";
 
-abstract contract ValidationSetup is PrototypeSetup {
+abstract contract ValidationSetup is AccountSetup {
     function setUp() public override {
         super.setUp();
         _direct(address(only4337));
@@ -107,7 +107,7 @@ contract ValidationPersistenceTest is ValidationSetup {
     function testInitializerCannotChangeTheAgreedAuthority() public {
         bytes memory init = _keys(_once(other));
         PackedUserOperation memory op = _update(_single(1, _code(address(dual), init)), _mark(), OWNER_KEY);
-        _aa23(0, abi.encodeWithSelector(AccountUpdates.InvalidImplementation.selector));
+        _aa23(0, abi.encodeWithSelector(LeanAuth.InvalidImplementation.selector));
         _handle(op);
         _unchanged();
     }
