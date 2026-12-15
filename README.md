@@ -54,7 +54,7 @@ For a custom transport, deploy the module, choose its selectors and optionally a
 
 ### First use
 
-[BootloaderFactory](src/BootloaderFactory.sol) is the sole CREATE2 issuer. The proxy constructor calls `Bootloader.initialize(initial)` once. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. Prediction makes no verifier calls. The [example verifiers](src/examples/Verifiers.sol) use a 20-byte secp256k1 address or a 36-byte SPHINCS public key.
+[BootloaderFactory](src/BootloaderFactory.sol) is the sole CREATE2 issuer. The proxy constructor calls `Bootloader.initialize(initial)` once. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. Prediction makes no verifier calls. The [example verifiers](src/examples/Verifiers.sol) use a 20-byte secp256k1 address, a 36-byte SPHINCS public key, or a list of verifiers and keys that must all accept.
 
 ```text
 initial  = (address verifier, bytes key)
@@ -63,7 +63,7 @@ creation = ERC1967Proxy.creationCode || abi.encode(bootloader, setup)
 proxy    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-The signed calls, route, destination and destination initializer stay outside CREATE2. Use the same [deployment vectors](src/examples/vectors.json) on each chain. Rotation changes the current signer on the chain where it executes. The initial pair still controls first use on chains where the proxy remains undeployed.
+The signed calls, route, destination and destination initializer stay outside CREATE2. Use the same [deployment vectors](src/examples/vectors.json) on each chain. Rotation changes the current signer on the chain where it executes. The initial pair still controls first use on chains where the proxy remains undeployed. So choose an initial pair you would trust on every chain you have not used yet: a post-quantum key kept offline ([test](test/PqRoot.t.sol)), or a post-quantum key and an ECDSA key that must both sign through the example `AllOfVerifier` ([test](test/AllOfRoot.t.sol)). Then rotate in an everyday key on each chain.
 
 **PoC vector change since `b7b5704`.** The factory embeds the new Bootloader bytecode and the proxy constructor now calls `initialize`.
 
