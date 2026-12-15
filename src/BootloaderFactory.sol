@@ -5,7 +5,8 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Signer} from "./Signer.sol";
 import {Bootloader} from "./Bootloader.sol";
-import {LeanAuth, LeanSetup} from "./LeanAuth.sol";
+import {LeanAuth} from "./LeanAuth.sol";
+import {IntegratedSetup} from "./integrated/IntegratedAuth.sol";
 
 /// @notice One CREATE2 address per ordered initial signer list, even after updates.
 contract BootloaderFactory {
@@ -16,7 +17,7 @@ contract BootloaderFactory {
     event AccountCreated(address indexed account, bytes32 indexed initialSignersHash);
 
     constructor() {
-        implementation = new Bootloader(LeanSetup.deploy());
+        implementation = new Bootloader(IntegratedSetup.deploy());
     }
 
     /// @dev Pure address derivation with respect to signer data. A verifier may have

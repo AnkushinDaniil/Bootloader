@@ -17,7 +17,7 @@ import {Signer, Signers, IBootloaderHandoff} from "./Signer.sol";
 import {BatchExecutionLib} from "leekt/lib/BatchExecutionLib.sol";
 import {TransientAuthLib} from "leekt/lib/TransientAuthLib.sol";
 import {FrameLogic} from "./FrameLogic.sol";
-import {LeanAuth, LeanSetup} from "./LeanAuth.sol";
+import {IntegratedAuth, IntegratedSetup} from "./integrated/IntegratedAuth.sol";
 
 /// @notice Local signature extension. Execution uses the exact ERC-7821 mode and payload.
 interface ISignedERC7821 is IERC7821 {
@@ -31,7 +31,7 @@ interface ISignedERC7821 is IERC7821 {
 
 /// @notice An ERC-1967 account with independent signer and implementation updates.
 ///         Validation commits mandatory changes before EntryPoint dispatches the application.
-contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, ISignedERC7821, TokenCallbackHandler {
+contract Bootloader is IntegratedAuth, IAccount, IERC1822Proxiable, ISignedERC7821, TokenCallbackHandler {
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.BooleanSlot;
 
@@ -80,7 +80,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, ISignedERC7821, To
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
     event ApplicationResult(bytes32 indexed executionHash, address indexed target, bool success);
 
-    constructor(LeanSetup.Verifiers memory verifiers) LeanAuth(verifiers) {}
+    constructor(IntegratedSetup.Verifiers memory verifiers) IntegratedAuth(verifiers) {}
 
     receive() external payable {}
 
