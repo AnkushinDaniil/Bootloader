@@ -1,44 +1,30 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {BootloaderFactory} from "../BootloaderFactory.sol";
-import {LeanAuth} from "../LeanAuth.sol";
-import {FrameLogic} from "../FrameLogic.sol";
+import {AccountAuth} from "../AccountAuth.sol";
+import {FrameConstants} from "../Constants.sol";
+import {Frames} from "./frames/Frames.sol";
+import {IFrameValidation} from "./frames/IFrameValidation.sol";
 import {TransportAccount} from "./TransportAccount.sol";
 
-/// @dev Deployed separately, only where needed. Both receivers use the same proof addresses.
-contract FrameClaims is FrameLogic {
-    BootloaderFactory public immutable source;
-
-    constructor(BootloaderFactory factory)
-        FrameLogic(factory.ecdsaVerifier(), factory.oneTime(), factory.leanSphincsVerifier())
-    {
-        source = factory;
-    }
-}
-
-abstract contract FramesSupport is LeanAuth {
-    FrameClaims public immutable frameLogic;
+abstract contract FramesSupport is AccountAuth {
+    IFrameValidation public immutable frameLogic;
 
     error NotFrameEntryPoint();
     error StaleAuthority();
 
-    constructor(FrameClaims logic) {
+    constructor(IFrameValidation logic) {
         frameLogic = logic;
     }
 
     function verifyFrame(bytes32 expectedAuthority) external {
-        require(msg.sender == address(0xaa), NotFrameEntryPoint());
-        // The signed VERIFY calldata fixes the account epoch even if a different route
-        // changes the implementation without consuming the protocol sender nonce.
+        require(msg.sender == FrameConstants.ENTRY_POINT, NotFrameEntryPoint());
         require(expectedAuthority == _authorityHash(), StaleAuthority());
-        // Static VERIFY cannot retire a key if SENDER subsequently fails.
-        require(!_hasOneTime(), RotationRequired());
-        Address.functionDelegateCall(address(frameLogic), abi.encodeCall(FrameLogic.verifyFrame, ()));
+        uint256 scope = frameLogic.validateFrame(_signer());
+        Frames.approve(frameLogic.frameHelper(), scope);
     }
 }
 
 contract AccountFrames is TransportAccount, FramesSupport {
-    constructor(FrameClaims logic) TransportAccount(logic.source()) FramesSupport(logic) {}
+    constructor(IFrameValidation logic) TransportAccount(logic.source()) FramesSupport(logic) {}
 }

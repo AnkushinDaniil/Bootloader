@@ -44,6 +44,11 @@ anvil_rpc anvil_setCode "$ep" "$(jq -r .bytecode.object out/EntryPoint.sol/Entry
 anvil_rpc anvil_setCode "$ep" "$(install_code "$ep" 0x)" >/dev/null
 creator=$(cast call --rpc-url "$url" "$ep" 'senderCreator()(address)')
 [[ "$creator" == "$(jq -r .senderCreator examples/vectors.json)" ]]
+# Verifiers are independently deployed. No application supplies them to the canonical factory constructor.
+secp=$(deploy_deterministic Verifiers Secp256k1Verifier)
+sphincs=$(deploy_deterministic Verifiers SphincsVerifier)
+[[ "$(cast to-checksum "$secp")" == "$(jq -r .ecdsa examples/vectors.json)" ]]
+[[ "$(cast to-checksum "$sphincs")" == "$(jq -r .sphincs examples/vectors.json)" ]]
 issuer=$(deploy_deterministic BootloaderFactory BootloaderFactory)
 [[ "$(cast to-checksum "$issuer")" == "$(jq -r .factory examples/vectors.json)" ]]
 core=$(cast call --rpc-url "$url" "$issuer" 'bootloader()(address)')

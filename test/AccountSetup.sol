@@ -9,15 +9,19 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {Signer} from "../src/Signer.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {FrameCode} from "./fixtures/FrameCode.sol";
 import {TransportAccount} from "../src/transports/TransportAccount.sol";
 import {Account4337} from "../src/transports/Account4337.sol";
-import {FrameClaims, AccountFrames} from "../src/transports/AccountFrames.sol";
+import {FrameClaims} from "../src/transports/frames/FrameClaims.sol";
+import {AccountFrames} from "../src/transports/AccountFrames.sol";
 import {AccountDual} from "../src/transports/AccountDual.sol";
-import {FactoryAdapter, Factory4337, FactoryFrames} from "../src/transports/FactoryAdapters.sol";
+import {FactoryFrames} from "../src/transports/frames/FactoryFrames.sol";
+import {FactoryAdapter, Factory4337} from "../src/transports/FactoryAdapters.sol";
 
 contract Marker {
     uint256 public hits;
@@ -51,6 +55,8 @@ abstract contract AccountSetup is Test {
     EntryPoint internal ep;
     BootloaderFactory internal issuer;
     Bootloader internal core;
+    IERC7913SignatureVerifier internal ecdsaVerifier;
+    IERC7913SignatureVerifier internal sphincsVerifier;
     Account4337 internal only4337;
     AccountDual internal dual;
     AccountFrames internal onlyFrames;
@@ -77,10 +83,12 @@ abstract contract AccountSetup is Test {
         );
         issuer = BootloaderFactory(_deploy("BootloaderFactory.sol:BootloaderFactory", ""));
         core = issuer.bootloader();
+        ecdsaVerifier = IERC7913SignatureVerifier(_deploy("Verifiers.sol:Secp256k1Verifier", ""));
+        sphincsVerifier = IERC7913SignatureVerifier(_deploy("Verifiers.sol:SphincsVerifier", ""));
         marker = new Marker();
         owner = vm.addr(OWNER_KEY);
         other = vm.addr(OTHER_KEY);
-        proxy = issuer.getAddress(_list(owner));
+        proxy = issuer.getAddress(_ecdsa(owner));
         account = TransportAccount(payable(proxy));
         vm.deal(proxy, 5 ether);
     }
@@ -95,27 +103,28 @@ abstract contract AccountSetup is Test {
     }
 
     function _setupFrames() internal virtual {
-        claims = FrameClaims(_deploy("AccountFrames.sol:FrameClaims", abi.encode(issuer)));
+        address helper = _deployCode(FrameCode.FRAME_HELPER);
+        address proof = _deployCode(FrameCode.LEAN_SPHINCS_PROOF);
+        claims = FrameClaims(
+            _deploy("FrameClaims.sol:FrameClaims", abi.encode(issuer, helper, proof, ecdsaVerifier, sphincsVerifier))
+        );
         onlyFrames = AccountFrames(payable(_deploy("AccountFrames.sol:AccountFrames", abi.encode(claims))));
-        adapterFrames = FactoryFrames(_deploy("FactoryAdapters.sol:FactoryFrames", abi.encode(issuer)));
+        adapterFrames = FactoryFrames(_deploy("FactoryFrames.sol:FactoryFrames", abi.encode(issuer)));
     }
 
-    function _deploy(string memory artifact, bytes memory args) internal returns (address predicted) {
-        bytes memory init = bytes.concat(vm.getCode(artifact), args);
+    function _deploy(string memory artifact, bytes memory args) internal returns (address) {
+        return _deployCode(bytes.concat(vm.getCode(artifact), args));
+    }
+
+    function _deployCode(bytes memory init) internal returns (address predicted) {
         predicted = vm.computeCreate2Address(0, keccak256(init), CREATE2_FACTORY);
         (bool ok, bytes memory out) = CREATE2_FACTORY.call(bytes.concat(bytes32(0), init));
         assertTrue(ok && predicted.code.length != 0);
         assertEq(address(bytes20(out)), predicted);
     }
 
-    function _list(address who) internal view returns (Signer[] memory list) {
-        list = new Signer[](1);
-        list[0] = Signer(issuer.ecdsaVerifier(), abi.encodePacked(who));
-    }
-
-    function _once(address who) internal view returns (Signer[] memory list) {
-        list = _list(who);
-        list[0].verifier = issuer.oneTime();
+    function _ecdsa(address who) internal view returns (Signer memory) {
+        return Signer(ecdsaVerifier, abi.encodePacked(who));
     }
 
     function _target() internal view returns (address) {
@@ -160,14 +169,34 @@ abstract contract AccountSetup is Test {
         return abi.encodeCall(AccountUpdates.executeUpdates, (epoch, calls));
     }
 
-    function _keys(Signer[] memory next) internal pure returns (bytes memory) {
-        return abi.encodeCall(AccountUpdates.updateSigners, next);
+    function _keys(Signer memory next) internal pure returns (bytes memory) {
+        Signer[] memory one = new Signer[](1);
+        one[0] = next;
+        return abi.encodeCall(AccountUpdates.updateSigners, one);
+    }
+
+    function _proofDigest(bytes32 state, Signer memory next) internal view returns (bytes32) {
+        return _typed(
+            proxy,
+            keccak256(
+                abi.encode(
+                    keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)"),
+                    state,
+                    keccak256(abi.encode(next)),
+                    uint256(0)
+                )
+            )
+        );
     }
 
     function _proven(address who, uint256 key) internal view returns (bytes memory) {
-        Signer[] memory next = _list(who);
+        return _provenAt(who, key, account.authorityHash());
+    }
+
+    function _provenAt(address who, uint256 key, bytes32 state) internal view returns (bytes memory) {
+        Signer memory next = _ecdsa(who);
         bytes[] memory proofs = new bytes[](1);
-        proofs[0] = _raw(key, account.keyProofHash(keccak256(abi.encode(next)), 0));
+        proofs[0] = _raw(key, _proofDigest(state, next));
         return bytes.concat(_keys(next), abi.encode(proofs));
     }
 
@@ -175,11 +204,11 @@ abstract contract AccountSetup is Test {
         return abi.encodeCall(AccountUpdates.updateImplementation, (target, init));
     }
 
-    function _activate(Signer[] memory installed) internal pure returns (bytes memory) {
+    function _activate(Signer memory installed) internal pure returns (bytes memory) {
         return abi.encodeCall(TransportAccount.activate, keccak256(abi.encode(installed)));
     }
 
-    function _installationHash(address route, Signer[] memory initial, address target, bytes memory initData)
+    function _installationHash(address route, Signer memory initial, address target, bytes memory initData)
         internal
         view
         returns (bytes32)
@@ -200,13 +229,13 @@ abstract contract AccountSetup is Test {
     }
 
     function _approval(address route, address target, bytes memory initData) internal view returns (bytes memory) {
-        return _sig(OWNER_KEY, _installationHash(route, _list(owner), target, initData));
+        return _sig(OWNER_KEY, _installationHash(route, _ecdsa(owner), target, initData));
     }
 
     function _direct(address target) internal {
-        bytes memory initData = _activate(_list(owner));
+        bytes memory initData = _activate(_ecdsa(owner));
         bytes memory approval = _approval(address(this), target, initData);
-        assertEq(issuer.createAndMigrate(_list(owner), target, initData, approval), proxy);
+        assertEq(issuer.createAndMigrate(_ecdsa(owner), target, initData, approval), proxy);
         assertEq(_target(), target);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
@@ -248,7 +277,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _firstOp() internal view returns (PackedUserOperation memory op) {
-        Signer[] memory initial = _list(owner);
+        Signer memory initial = _ecdsa(owner);
         bytes memory setup = _activate(initial);
         // The installation signature goes into initCode BEFORE the UserOp hash exists.
         bytes memory approval = _approval(address(adapter4337), address(only4337), setup);

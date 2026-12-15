@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {VmSafe} from "forge-std/Vm.sol";
 import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
 import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
+import {FrameConstants as Frames} from "../src/Constants.sol";
 import {FramesSupport} from "../src/transports/AccountFrames.sol";
 import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
 import {AccountSetup} from "./AccountSetup.sol";
@@ -13,30 +14,37 @@ import {AccountSetup} from "./AccountSetup.sol";
 contract StaticInstructions {
     FrameModel private immutable MODEL;
     uint256 private immutable INDEX;
+    address private immutable VALIDATOR;
 
-    constructor(FrameModel model, uint256 index) {
+    constructor(FrameModel model, uint256 index, address validator) {
+        VALIDATOR = validator;
         MODEL = model;
         INDEX = index;
     }
 
     fallback(bytes calldata data) external returns (bytes memory) {
-        require(address(this) == MODEL.sender() && msg.sender == address(0xaa));
         uint256 arg = uint256(bytes32(data[1:33]));
-        if (data[0] == 0x01) {
-            if (arg == 8) return abi.encode(MODEL.sigHash());
-            if (arg == 9) return abi.encode(INDEX + 2);
-            if (arg == 10) return abi.encode(INDEX);
+        uint8 op = uint8(data[0]);
+        if (op == Frames.APPROVE) {
+            require(address(this) == MODEL.sender() && msg.sender == Frames.ENTRY_POINT);
+            require(arg == MODEL.allowedScope() && arg != 0);
+            return "";
         }
-        if (data[0] == 0x02) {
+        require(msg.sender == VALIDATOR && address(this) != MODEL.sender());
+        if (op == Frames.TXPARAM) {
+            if (arg == Frames.SIG_HASH) return abi.encode(MODEL.sigHash());
+            if (arg == Frames.FRAME_COUNT) return abi.encode(INDEX + 2);
+            if (arg == Frames.CURRENT_FRAME_INDEX) return abi.encode(INDEX);
+        }
+        if (op == Frames.FRAMEPARAM) {
             uint256 index = uint256(bytes32(data[33:65]));
-            if (index == INDEX + 1 && arg == 0) return abi.encode(MODEL.sender());
-            if (index == INDEX + 1 && arg == 2) return abi.encode(uint256(2));
-            if (index == INDEX && arg == 6) return abi.encode(MODEL.allowedScope());
+            if (index == INDEX + 1 && arg == Frames.RESOLVED_TARGET) return abi.encode(MODEL.sender());
+            if (index == INDEX + 1 && arg == Frames.MODE) return abi.encode(Frames.SENDER);
+            if (index == INDEX && arg == Frames.ALLOWED_SCOPE) return abi.encode(MODEL.allowedScope());
         }
-        if (data[0] == 0x03) {
+        if (op == Frames.HASCLAIM) {
             return abi.encode(MODEL.hasClaim(address(uint160(arg)), bytes32(data[33:65]), bytes32(data[65:97])));
         }
-        if (data[0] == 0x04 && arg == MODEL.allowedScope() && arg == 3) return "";
         revert("unexpected frame instruction");
     }
 }
@@ -46,7 +54,11 @@ contract StaticInstructions {
 abstract contract FrameSetup is AccountSetup {
     using RLP for RLP.Encoder;
 
-    address internal constant SECP = address(0x81a1);
+    address internal constant SECP = Frames.SECP256K1_VERIFIER;
+    uint256 private constant DEFAULT = 0;
+    uint256 private constant VERIFY = 1;
+    uint256 private constant PROOF = 3;
+    uint256 private constant APPROVE_BOTH = 3;
     FrameModel internal model;
 
     struct Request {
@@ -84,12 +96,15 @@ abstract contract FrameSetup is AccountSetup {
     function _frameHash(Request memory req) internal view returns (bytes32) {
         // The proof frame commits to [claim, length], including the zero message for sig_hash.
         RLP.Encoder memory elided = RLP.encoder().push(abi.encodePacked(req.key, bytes32(0))).push(uint256(65));
-        RLP.Encoder memory frames = RLP.encoder().push(_frameHeader(3, 0, SECP, 6_000, 0).push(elided));
+        RLP.Encoder memory frames = RLP.encoder().push(_frameHeader(PROOF, 0, SECP, 6_000, 0).push(elided));
         if (req.deploy.length != 0) {
-            frames.push(_frameHeader(0, 0, address(adapterFrames), 500_000, 1_500_000).push(req.deploy));
+            frames.push(_frameHeader(DEFAULT, 0, address(adapterFrames), 500_000, 1_500_000).push(req.deploy));
         }
-        frames.push(_frameHeader(1, 3, proxy, 90_000, 0).push(abi.encodeCall(FramesSupport.verifyFrame, req.authority)));
-        frames.push(_frameHeader(2, 0, proxy, 300_000, 500_000).push(req.action));
+        frames.push(
+            _frameHeader(VERIFY, APPROVE_BOTH, proxy, 90_000, 0)
+                .push(abi.encodeCall(FramesSupport.verifyFrame, req.authority))
+        );
+        frames.push(_frameHeader(Frames.SENDER, 0, proxy, 300_000, 500_000).push(req.action));
         RLP.Encoder memory fees = RLP.encoder().push(uint256(2 ether)).push(uint256(1 gwei));
         RLP.Encoder memory txData = RLP.encoder()
             .push(block.chainid)
@@ -112,17 +127,17 @@ abstract contract FrameSetup is AccountSetup {
         req.action = action;
         req.authority = deploy.length == 0
             ? account.authorityHash()
-            : keccak256(abi.encode(address(onlyFrames), uint256(1), _list(owner)));
+            : keccak256(abi.encode(address(onlyFrames), uint256(1), _ecdsa(owner)));
         req.key = bytes32(uint256(uint160(vm.addr(key))));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _frameHash(req));
         req.proof = abi.encodePacked(v - 27, r, s);
     }
 
     function _deployment(address destination) internal view returns (bytes memory) {
-        bytes memory setup = _activate(_list(owner));
+        bytes memory setup = _activate(_ecdsa(owner));
         return abi.encodeCall(
             FactoryAdapter.createAccount,
-            (_list(owner), destination, setup, _approval(address(adapterFrames), destination, setup))
+            (_ecdsa(owner), destination, setup, _approval(address(adapterFrames), destination, setup))
         );
     }
 
@@ -139,10 +154,10 @@ abstract contract FrameSetup is AccountSetup {
             require(created && abi.decode(result, (address)) == proxy);
         }
         require(proxy.code.length != 0);
-        model.verifyFrame(3);
+        model.verifyFrame(APPROVE_BOTH);
         _verify(req.deploy.length != 0 ? 2 : 1, req.authority);
         vm.prank(proxy);
-        model.approve(3);
+        model.approve(APPROVE_BOTH);
         require(model.senderApproved() && model.payer() == proxy);
         vm.setNonce(proxy, vm.getNonce(proxy) + 1);
         vm.prank(proxy, proxy);
@@ -151,13 +166,13 @@ abstract contract FrameSetup is AccountSetup {
 
     function _verify(uint256 index, bytes32 authority) private {
         address helper = claims.frameHelper();
-        vm.etch(helper, address(new StaticInstructions(model, index)).code);
+        vm.etch(helper, address(new StaticInstructions(model, index, address(claims))).code);
         vm.startStateDiffRecording();
         vm.prank(FRAME_CALLER, FRAME_CALLER);
         (bool ok, bytes memory reason) = proxy.staticcall(abi.encodeCall(FramesSupport.verifyFrame, authority));
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         require(ok, VerificationFailed(reason));
-        bytes32 approve = keccak256(abi.encodePacked(uint8(4), uint256(3)));
+        bytes32 approve = keccak256(abi.encodePacked(Frames.APPROVE, APPROVE_BOTH));
         for (uint256 i; i < trace.length; ++i) {
             VmSafe.AccountAccess memory a = trace[i];
             if (

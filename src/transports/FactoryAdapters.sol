@@ -18,7 +18,7 @@ abstract contract FactoryAdapter {
     }
 
     function createAccount(
-        Signer[] calldata initial,
+        Signer calldata initial,
         address implementation,
         bytes calldata initData,
         bytes calldata approval
@@ -30,8 +30,4 @@ abstract contract FactoryAdapter {
 
 contract Factory4337 is FactoryAdapter {
     constructor(BootloaderFactory target, address senderCreator) FactoryAdapter(target, senderCreator) {}
-}
-
-contract FactoryFrames is FactoryAdapter {
-    constructor(BootloaderFactory target) FactoryAdapter(target, address(0xaa)) {}
 }

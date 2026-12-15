@@ -8,6 +8,8 @@ gas_limit = "18446744073709551615"
 memory_limit = 1073741824
 bytecode_hash = "none"
 auto_detect_remappings = false
+# The embedded helper is compiled separately using solc 0.8.33 in strict assembly mode.
+skip = ["src/transports/frames/FrameHelper.yul"]
 remappings = [
   "lib/leekt-bunker/src/:@openzeppelin/contracts/=lib/oz-bunker/contracts/",
   "leekt/=lib/leekt-bunker/src/",
@@ -19,5 +21,7 @@ remappings = [
 ]
 [fmt]
 line_length = 120
+# Standalone Yul is compiled separately with solc --strict-assembly.
+ignore = ["src/transports/frames/FrameHelper.yul"]
 [lint]
-ignore = ["test/**/*.sol", "test/*.sol"]
+ignore = ["test/**/*.sol", "test/*.sol", "src/transports/frames/FrameHelper.yul"]

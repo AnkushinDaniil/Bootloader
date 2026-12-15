@@ -39,21 +39,21 @@ contract FirstUseCosts is AccountSetup {
 
     function _measure(bool pq) private {
         LeanSphincsSigner.Key memory key;
-        Signer[] memory list = new Signer[](1);
+        Signer memory initial;
         if (pq) {
             key = LeanSphincsSigner.keygen(keccak256("bootloader measurement"), 5);
-            list[0] = Signer(issuer.leanSphincsVerifier(), abi.encodePacked(key.pkSeed, key.pkRoot));
+            initial = Signer(sphincsVerifier, abi.encodePacked(key.pkSeed, key.pkRoot));
         } else {
-            list[0] = Signer(issuer.ecdsaVerifier(), abi.encodePacked(owner));
+            initial = Signer(ecdsaVerifier, abi.encodePacked(owner));
         }
 
-        address sender = issuer.getAddress(list);
-        bytes memory setup = _activate(list);
-        bytes memory signature = _sign(key, _installationHash(address(adapter4337), list, address(only4337), setup));
+        address sender = issuer.getAddress(initial);
+        bytes memory setup = _activate(initial);
+        bytes memory signature = _sign(key, _installationHash(address(adapter4337), initial, address(only4337), setup));
         assertEq(signature.length, pq ? 5648 : 67);
         bytes memory init = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (list, address(only4337), setup, signature))
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), setup, signature))
         );
         vm.deal(sender, 5 ether);
         PackedUserOperation memory op = _op(sender, init, _mark());
@@ -61,7 +61,7 @@ contract FirstUseCosts is AccountSetup {
             op.accountGasLimits = bytes32((uint256(2_000_000) << 128) | 180_000);
             op.preVerificationGas = 250_000;
         }
-        bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), list));
+        bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), initial));
         op.signature = _sign(key, _executionHash(op, state));
         assertEq(op.signature.length, pq ? 5648 : 67);
         assertEq(sender.code.length, 0);

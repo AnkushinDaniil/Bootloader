@@ -7,7 +7,7 @@ import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {Account4337} from "../src/transports/Account4337.sol";
-import {LeanAuth} from "../src/LeanAuth.sol";
+import {AccountAuth} from "../src/AccountAuth.sol";
 import {Marker, AccountSetup} from "./AccountSetup.sol";
 
 abstract contract ValidationSetup is AccountSetup {
@@ -45,9 +45,8 @@ contract ValidationPersistenceTest is ValidationSetup {
         );
         _receipt(op, false);
         assertEq(_target(), address(dual));
-        assertEq(account.signersHash(), keccak256(abi.encode(_list(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
         assertEq(account.updateNonce(), 2);
-        assertFalse(account.isRetired(owner));
     }
 
     function testApplicationOutOfGasStillCommitsMandatoryUpdate() public {
@@ -64,40 +63,37 @@ contract ValidationPersistenceTest is ValidationSetup {
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         calls[1] = Execution(address(marker), 0, abi.encodeCall(marker.fail, ()));
         bytes memory cd = abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(calls)));
-        PackedUserOperation memory op = _update(_single(1, _keys(_once(other))), cd, OWNER_KEY);
+        PackedUserOperation memory op = _update(_single(1, _proven(other, OTHER_KEY)), cd, OWNER_KEY);
         vm.expectCall(address(marker), calls[0].callData, 1);
         vm.expectCall(address(marker), calls[1].callData, 1);
         _receipt(op, false);
         assertEq(marker.hits(), 0);
         assertEq(_target(), address(only4337));
         assertEq(account.updateNonce(), 2);
-        assertEq(account.signersHash(), keccak256(abi.encode(_once(other))));
-        assertFalse(account.isRetired(other));
+        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
     }
 
-    function testPairedUpdateRetainsRetirementOnApplicationRevert() public {
-        _signed(_single(1, _keys(_once(other))), OWNER_KEY);
+    function testPairedUpdatePersistsOnApplicationRevert() public {
+        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), ""));
         bytes memory fail = abi.encodeCall(marker.fail, ());
         PackedUserOperation memory op = _update(pair, _app(fail), OTHER_KEY);
         vm.expectCall(address(marker), fail, 1);
         _receipt(op, false);
-        assertTrue(account.isRetired(other));
         assertEq(account.updateNonce(), 4);
-        assertEq(account.signersHash(), keccak256(abi.encode(_list(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
         assertEq(_target(), address(dual));
     }
 
-    function testRevertingInitializerUnwindsSignerReplacementAndRetirement() public {
-        _signed(_single(1, _keys(_once(other))), OWNER_KEY);
+    function testRevertingInitializerUnwindsSignerReplacement() public {
+        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 beforeUpdate = account.authorityHash();
-        bytes memory init = _activate(_list(owner)); // Cannot activate twice.
+        bytes memory init = _activate(_ecdsa(owner)); // Cannot activate twice.
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), init));
         PackedUserOperation memory op = _update(pair, _mark(), OTHER_KEY);
         vm.expectCall(address(marker), abi.encodeCall(marker.mark, ()), 0);
-        _aa23(0, abi.encodeWithSelector(LeanAuth.AlreadyInitialized.selector));
+        _aa23(0, abi.encodeWithSelector(AccountAuth.AlreadyInitialized.selector));
         _handle(op);
-        assertFalse(account.isRetired(other));
         assertEq(account.authorityHash(), beforeUpdate);
         assertEq(_target(), address(only4337));
         assertEq(ep.getNonce(proxy, 0), 0);
@@ -105,9 +101,11 @@ contract ValidationPersistenceTest is ValidationSetup {
     }
 
     function testInitializerCannotChangeTheAgreedAuthority() public {
-        bytes memory init = _keys(_once(other));
+        // The nested update has a valid proof for the destination at epoch two.
+        bytes32 state = keccak256(abi.encode(address(dual), uint256(2), _ecdsa(owner)));
+        bytes memory init = _provenAt(other, OTHER_KEY, state);
         PackedUserOperation memory op = _update(_single(1, _code(address(dual), init)), _mark(), OWNER_KEY);
-        _aa23(0, abi.encodeWithSelector(LeanAuth.InvalidImplementation.selector));
+        _aa23(0, abi.encodeWithSelector(AccountAuth.InvalidImplementation.selector));
         _handle(op);
         _unchanged();
     }
@@ -115,7 +113,7 @@ contract ValidationPersistenceTest is ValidationSetup {
     function testInvalidProofOrChangedFollowupCannotExecute() public {
         bytes memory pair = _pair(1, _proven(other, OWNER_KEY), _code(address(dual), ""));
         PackedUserOperation memory op = _update(pair, _mark(), OWNER_KEY);
-        _aa23(0, abi.encodeWithSelector(LeanAuth.InvalidProof.selector, uint256(0)));
+        _aa23(0, abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, uint256(0)));
         _handle(op);
         _unchanged();
         op = _update(_upgradeDual(), "", OWNER_KEY);
@@ -190,8 +188,23 @@ contract ValidationIsolationTest is ValidationSetup {
     function testPendingExecutionBlocksEvenASignedUpdateFromAnApplication() public {
         bytes memory change = _upgradeDual();
         bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        _expectPendingRevert(abi.encodeCall(this.relay, (change, approval)));
+    }
+
+    function simulateSelfCall() external {
+        require(msg.sender == proxy);
+        // Simulate an authenticated self-call while the real EntryPoint dispatch is pending.
+        vm.prank(proxy);
+        account.migrate(address(dual), "");
+    }
+
+    function testPendingDispatchBlocksSelfMigration() public {
+        _expectPendingRevert(abi.encodeCall(this.simulateSelfCall, ()));
+    }
+
+    function _expectPendingRevert(bytes memory action) private {
         Execution[] memory calls = new Execution[](1);
-        calls[0] = Execution(address(this), 0, abi.encodeCall(this.relay, (change, approval)));
+        calls[0] = Execution(address(this), 0, action);
         PackedUserOperation memory op = _op(proxy, "", abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(calls))));
         op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
         vm.expectEmit(true, true, false, true, EP);
@@ -232,7 +245,7 @@ contract ValidationIsolationTest is ValidationSetup {
     }
 
     function testNextOperationUsesNewAuthorityAndLaterFailureRollsBackWholeBundle() public {
-        _signed(_single(1, _keys(_once(other))), OWNER_KEY);
+        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 old = account.authorityHash();
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(address(dual), ""));
         PackedUserOperation memory first = _update(pair, "", OTHER_KEY);
@@ -244,12 +257,10 @@ contract ValidationIsolationTest is ValidationSetup {
         assertEq(ep.getNonce(proxy, 0), 0);
         assertEq(_target(), address(only4337));
         assertEq(account.authorityHash(), old);
-        assertFalse(account.isRetired(other));
         assertEq(marker.hits(), 0);
-        bytes32 installed = keccak256(abi.encode(address(dual), uint256(4), _list(owner)));
+        bytes32 installed = keccak256(abi.encode(address(dual), uint256(4), _ecdsa(owner)));
         second.signature = _sig(OWNER_KEY, _executionHash(second, installed));
         _bundle(first, second);
-        assertTrue(account.isRetired(other));
         assertEq(account.authorityHash(), installed);
         assertEq(ep.getNonce(proxy, 0), 2);
         assertEq(marker.hits(), 1);

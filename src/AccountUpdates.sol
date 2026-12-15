@@ -4,41 +4,30 @@ pragma solidity ^0.8.28;
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {LeanAuth, LeanSetup} from "./LeanAuth.sol";
-import {Signer, Signers} from "./Signer.sol";
+import {KEY_PROOF_TYPEHASH, SIGNED_UPDATE_TYPEHASH} from "./Constants.sol";
+import {AccountAuth, IAuthority} from "./AccountAuth.sol";
+import {Signer, SignerLib} from "./Signer.sol";
 
 /// @dev Shared by the installed accounts. No ongoing operation calls the Bootloader.
-abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
-    bytes32 private constant PROOF = keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)");
-
-    bytes32 private constant SIGNED = keccak256("SignedUpdate(bytes32 state,bytes execution,uint256 deadline)");
-
+abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IAuthority {
     error Unauthorized();
     error InvalidUpdates();
     error BadNonce();
     error InvalidSignature();
     error InvalidSetup();
     error Expired();
+    error InvalidProof(uint256 index);
+    error InvalidKeySet();
 
-    event SignersUpdated(uint256 indexed nonce, bytes32 indexed signersHash);
+    event SignerUpdated(uint256 indexed nonce, bytes32 indexed signerHash);
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
 
-    constructor(LeanSetup.Verifiers memory v) LeanAuth(v) {}
-
-    function verifierSetHash() public view returns (bytes32) {
-        return VERIFIER_SET;
-    }
-
-    function signers() external view returns (Signer[] memory) {
-        return Signers.layout().signers;
+    function signer() external view returns (Signer memory) {
+        return _signer();
     }
 
     function updateNonce() public view returns (uint256) {
         return _nonce().value;
-    }
-
-    function isRetired(address key) public view returns (bool) {
-        return _isRetired(key);
     }
 
     function authorityHash() public view returns (bytes32) {
@@ -46,7 +35,7 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
     }
 
     function keyProofHash(bytes32 nextSigners, uint256 index) public view returns (bytes32) {
-        return _typed(keccak256(abi.encode(PROOF, authorityHash(), nextSigners, index)));
+        return _typed(keccak256(abi.encode(KEY_PROOF_TYPEHASH, authorityHash(), nextSigners, index)));
     }
 
     receive() external payable {}
@@ -56,8 +45,8 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
         return ERC1967Utils.IMPLEMENTATION_SLOT;
     }
 
-    function signersHash() public view returns (bytes32) {
-        return keccak256(abi.encode(Signers.layout().signers));
+    function signerHash() public view returns (bytes32) {
+        return keccak256(abi.encode(_signer()));
     }
 
     /// @dev Implementations may disallow an update while other work is pending.
@@ -69,8 +58,9 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
         _;
     }
 
-    /// @dev Append abi.encode(bytes[] proofs) after the ordinary selector and arguments.
+    /// @dev Keep the existing update selector and proof suffix. Only a singleton is valid.
     function updateSigners(Signer[] calldata next) external onlySelf {
+        require(next.length == 1, InvalidKeySet());
         bytes memory prefix = abi.encodeCall(this.updateSigners, next);
         require(
             msg.data.length >= prefix.length && keccak256(msg.data[:prefix.length]) == keccak256(prefix),
@@ -82,25 +72,32 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
             proofs = abi.decode(suffix, (bytes[]));
             require(keccak256(abi.encode(proofs)) == keccak256(suffix), InvalidUpdates());
         }
-        _replace(next, proofs);
-        emit SignersUpdated(++_nonce().value, keccak256(abi.encode(next)));
+        require(proofs.length <= 1, InvalidKeySet());
+        _replace(next[0], proofs.length == 0 ? bytes("") : proofs[0]);
     }
 
-    function updateImplementation(address next, bytes calldata initData) external onlySelf {
-        require(!_hasOneTime(), RotationRequired());
+    /// @notice After installation, an authenticated self-call needs no separate migration signature.
+    function migrate(address next, bytes calldata initData) external {
+        updateImplementation(next, initData);
+    }
+
+    function updateImplementation(address next, bytes calldata initData) public onlySelf {
         _upgrade(next, initData, msg.data);
     }
 
     function _upgrade(address next, bytes memory initData, bytes calldata raw) private {
-        require(
-            keccak256(raw) == keccak256(abi.encodeCall(this.updateImplementation, (next, initData))), InvalidUpdates()
-        );
+        // The external dispatcher or executeUpdates has already checked the selector.
+        require(keccak256(raw[4:]) == keccak256(abi.encode(next, initData)), InvalidUpdates());
         _checkImplementation(next);
         uint256 epoch = ++_nonce().value;
-        bytes32 expected = keccak256(abi.encode(next, epoch, Signers.layout().signers));
+        bytes32 expected = _authorityAt(next, epoch);
         ERC1967Utils.upgradeToAndCall(next, initData);
-        // Reads the proxy's slots with the outgoing code, even after the switch.
-        require(authorityHash() == expected, InvalidImplementation());
+        // The destination may use another key store. It must expose the same logical signer.
+        require(
+            ERC1967Utils.getImplementation() == next && updateNonce() == epoch
+                && IAuthority(address(this)).authorityHash() == expected,
+            InvalidImplementation()
+        );
         emit ImplementationUpdated(epoch, next, keccak256(initData));
     }
 
@@ -122,7 +119,6 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
             InvalidUpdates()
         );
         Address.functionCall(address(this), calls[0]);
-        // The old one-time keys have already been retired. A fresh successor need not sign.
         (address next, bytes memory initData) = abi.decode(calls[1][4:], (address, bytes));
         _upgrade(next, initData, calls[1]);
     }
@@ -133,7 +129,7 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
     }
 
     function signedUpdateHash(bytes calldata execution, uint256 deadline) public view returns (bytes32) {
-        return _typed(keccak256(abi.encode(SIGNED, authorityHash(), keccak256(execution), deadline)));
+        return _typed(keccak256(abi.encode(SIGNED_UPDATE_TYPEHASH, authorityHash(), keccak256(execution), deadline)));
     }
 
     /// @notice Expiring, relayed updates on an existing account. No general-purpose signed calls.
@@ -143,41 +139,15 @@ abstract contract AccountUpdates is LeanAuth, IERC1822Proxiable {
         _apply(execution);
     }
 
-    /// @dev Retire designated credentials first, so even the same replacement
-    /// cannot reinstall one. Any invalid proof or failed handoff unwinds the writes.
-    function _replace(Signer[] calldata next, bytes[] memory proofs) internal {
-        Signer[] storage old = Signers.layout().signers;
-        require(proofs.length == 0 || proofs.length == next.length, InvalidKeySet());
-        for (uint256 i; i < old.length; ++i) {
-            if (old[i].verifier == ONE_TIME) {
-                address key = address(bytes20(old[i].key));
-                require(!isRetired(key), Retired(key));
-                _history().spent[key] = true;
-            }
-        }
-        _checkSigners(next);
+    function _replace(Signer calldata next, bytes memory proof) internal {
+        SignerLib.check(next);
         bytes32 nextHash = keccak256(abi.encode(next));
-        for (uint256 i; i < next.length; ++i) {
-            Signer calldata s = next[i];
-            bool fresh = true;
-            for (uint256 j; j < old.length; ++j) {
-                if (keccak256(old[j].key) != keccak256(s.key)) continue;
-                require(s.verifier != ONE_TIME || !_ecdsa(old[j].verifier), InvalidKeySet());
-                if (s.verifier == old[j].verifier) fresh = false;
-            }
-            if (fresh && s.verifier != ONE_TIME) {
-                require(
-                    proofs.length != 0 && proofs[i].length != 0
-                        && Signers.verify(s, keyProofHash(nextHash, i), proofs[i]),
-                    InvalidProof(i)
-                );
-            } else {
-                require(proofs.length == 0 || proofs[i].length == 0, InvalidProof(i));
-            }
+        if (nextHash == signerHash()) {
+            require(proof.length == 0, InvalidProof(0));
+        } else {
+            require(proof.length != 0 && SignerLib.verify(next, keyProofHash(nextHash, 0), proof), InvalidProof(0));
         }
-        delete Signers.layout().signers;
-        for (uint256 i; i < next.length; ++i) {
-            old.push(next[i]);
-        }
+        _setSigner(next);
+        emit SignerUpdated(++_nonce().value, nextHash);
     }
 }

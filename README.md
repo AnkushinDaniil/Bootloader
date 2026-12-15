@@ -1,15 +1,18 @@
 # Bootloader
 
-[Bootloader](src/Bootloader.sol) runs only during deployment. Its entire external interface is two functions.
+One ERC-1967 proxy stores **one verifier address and one opaque key**. The wallet chooses the pair. The [Bootloader](src/Bootloader.sol) runs only at first use and exposes two functions.
 
 ```solidity
-function setSigners(Signer[] calldata initial) external;
-function migrate(address route, address implementation, bytes calldata initData, bytes calldata signatures) external;
+function setSigner(Signer calldata initial) external;
+function migrate(address route, address implementation, bytes calldata initData, bytes calldata signature) external;
 ```
 
-[BootloaderFactory](src/BootloaderFactory.sol) calls both in one transaction. It passes `setSigners` to the ERC-1967 proxy constructor, then calls `migrate` on the new proxy. The proxy verifies every initial signer's approval before running the exact signed setup and installing the destination. Failure reverts creation. No factory method can reset an existing proxy.
+The [factory](src/BootloaderFactory.sol) creates the proxy with `setSigner` as constructor data. It then calls `migrate` in the same transaction. The proxy checks the initial signer's approval, runs the signed initializer, installs the implementation and checks the activated authority. A failure rolls back creation. Repeating the factory call cannot reset an existing account.
 
-Once installed, the account handles its own authorization and upgrades. It never calls the Bootloader again.
+| Migration path | Caller | Authorization |
+| --- | --- | --- |
+| First use · `Bootloader.migrate` | Factory | The initial signer approves the exact route, destination and setup. |
+| Later · `AccountUpdates.migrate(implementation, initData)` | Account itself | An authenticated self-call uses `updateImplementation` internally. It needs no additional migration signature. |
 
 ## One account, two changes
 
@@ -17,77 +20,83 @@ Once installed, the account handles its own authorization and upgrades. It never
 forge test --match-contract TransportLifecycle -vv
 ```
 
-The [example](test/TransportLifecycle.t.sol) prints the proxy, implementation, ordered signer hash, update nonce and available transports at each step. The application only records a marker or reads the signer hash.
+The [example](test/TransportLifecycle.t.sol) prints the same proxy and signer hash at each step.
 
-| Active code | Update nonce | Evidence |
+| Active implementation | Update nonce | Evidence |
 | --- | ---: | --- |
 | [ERC-4337](src/transports/Account4337.sol) | 1 | UserOp 0 deploys and executes. A signed Frames request reaches a missing VERIFY selector. |
-| [ERC-4337 + Frames](src/transports/AccountDual.sol) | 2 | UserOp 1 calls `updateImplementation` in validation with empty application calldata. UserOp 2 and Frames nonce 1 both succeed. |
-| [Frames](src/transports/AccountFrames.sol) | 3 | Frames nonce 2 calls `updateImplementation` through SENDER. Frames nonce 3 succeeds. Fresh UserOp 3 reaches the missing validation selector. |
+| [ERC-4337 + Frames](src/transports/AccountDual.sol) | 2 | UserOp 1 upgrades in validation with empty application calldata. UserOp 2 and Frames nonce 1 both succeed. |
+| [Frames](src/transports/AccountFrames.sol) | 3 | Frames nonce 2 upgrades through SENDER. Frames nonce 3 succeeds. A freshly signed UserOp 3 reaches the missing validation selector. |
 
-The proxy stays at `0x5EED7fC1D46FAa51C667305270A55092FAa4119D`. Its ordered signer hash stays at `0xf9241b9b1353b73d28562e9601b1c5652bc98fa0a06e246ed45675d532de5b70`. The final test independently verifies the current signature and EntryPoint nonce before checking `AA23 reverted`.
-
-## Address and first use
-
-The factory is the only CREATE2 issuer. It deploys the native verifiers and Bootloader once. The [deployment script](script/Deploy.s.sol) needs no EntryPoint or Frames helper.
+## Address and key storage
 
 ```text
-S0       = ordered (address verifier, bytes key)[]
-setup    = abi.encodeCall(Bootloader.setSigners, (S0))
+initial  = (address verifier, bytes key)
+setup    = abi.encodeCall(Bootloader.setSigner, initial)
 creation = ERC1967Proxy.creationCode || abi.encode(bootloader, setup)
 proxy    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-Only S0 varies per account. The chain ID, adapter, destination, initialization bytes and approval are absent from CREATE2. Identical inputs predict the same proxy across chains. [Tests](test/FrameRoutes.t.sol) recreate the infrastructure for ERC-4337, Frames and a direct relay on three clean chain snapshots. A rotation on one chain leaves S0 in control of undeployed accounts elsewhere.
+The [deployment script](script/Deploy.s.sol) deploys just the factory and its Bootloader. The [example verifiers](src/Verifiers.sol) deploy independently. Prediction never calls them. The chain ID, adapter, destination, initializer and signature are absent from CREATE2. The same pair with identical deployment inputs gives the same address across chains. A local rotation leaves the original pair in control of undeployed accounts on other chains.
 
-The [vectors](examples/vectors.json) changed with the factory code and constructor call. The integrated build at [22cc120f](https://github.com/leekt/Bootloader/tree/22cc120f) predicted `0x2C44ba90F2392eb08400f91A05E4eC36E5BfCBE4` for its 36-byte fixture. The exact same tuple now predicts `0x818B4A267b47f897C0Aae37418F3be1461a89632`. Using the new native leanSPHINCS verifier with those bytes predicts `0x415191EE617BACe26bD4dc1C20D8AE41f51c78cB`.
+The [deployment vectors](examples/vectors.json) changed with the new factory bytecode, independent verifier deployments and single-pair ABI. The previous example predicted `0x5EED7fC1D46FAa51C667305270A55092FAa4119D`. This build predicts `0x15F278142BF725A5586ba218f7B2c0fD9e6230b8`.
 
-### Signing
+[KeyConfig](src/KeyConfig.sol) isolates the proxy's credential storage. A future implementation can override `_signer` and `_setSigner` and move the pair in a signed initializer. The outgoing implementation checks that the destination reads the agreed signer, implementation and epoch. The [storage tests](test/KeyConfig.t.sol) import the pair into another layout, clear the previous slots and validate subsequent rotation and execution. Omitting the import reverts the switch.
 
-1. Compute `state = keccak256(abi.encode(bootloader, uint256(0), S0))`. Use the EIP-712 domain `Bootloader`, version `1`, the current chain ID and the predicted proxy.
-2. Sign `Migrate(bytes32 state,address route,address implementation,bytes initData)`. The route is the adapter or direct relayer that calls `factory.createAndMigrate(initial, implementation, initData, signatures)`. EIP-712 hashes the full initializer bytes. Each ordered [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) signature has a two-byte big-endian length prefix.
-3. For [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337), put the approval in `initCode` **before** hashing the UserOp. The [adapter](src/transports/FactoryAdapters.sol) accepts only the configured SenderCreator. The installed account validates `Execution(bytes32 state,bytes32 userOpHash)` with the new authority. The real [EntryPoint v0.9](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) runs locally.
+[Constants.sol](src/Constants.sol) contains the precomputed storage slots, typed-data hashes and protocol constants. Only the [slot tests](test/Constants.t.sol) derive the ERC-7201 values at runtime.
 
-The approved [receiver](src/transports/TransportAccount.sol) prepares the account by delegatecall **before** the implementation slot changes. This lets possession proofs use the original authority. `activate` confirms the expected signer hash. `activateWithSigners` replaces the list and retires one-time credentials. A one-time initial signer must use the second path. Only the successor signs the UserOp. A fresh reusable key proves possession at its index. Retained keys and new one-time keys need no proof.
+## Wallet integration
 
-The Bootloader checks the UUPS slot, verifier identities and the receiver's commitment to the installed implementation, epoch and signer list. The signed code is trusted and must follow that setup convention. Deployment has no clock check. An unused approval remains valid for its signed state and route. Local nonces cannot protect credentials exposed by dropped transactions, orphaned blocks or signatures on other chains.
+1. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. Check the verifier's code and behavior on each chain. The account passes the raw key, digest and raw signature to `verify` by static call and checks for the full ABI-encoded magic word. The verifier defines the key and signature formats.
+2. Compute `state = keccak256(abi.encode(bootloader, uint256(0), initial))`. Use EIP-712 domain `Bootloader`, version `1`, the chain ID and the predicted proxy. Sign `Migrate(bytes32 state,address route,address implementation,bytes initData)`. The route is the adapter or relayer that calls `factory.createAndMigrate`. Encode one approval as `uint16_be(length) || rawSignature`.
+3. For [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337), put the setup approval into `initCode` before signing the UserOp. The [adapter](src/transports/FactoryAdapters.sol) accepts only the configured SenderCreator. The installed receiver validates `Execution(bytes32 state,bytes32 userOpHash)` with its current signer. The [EntryPoint v0.9](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) tests run locally.
+
+`activate` checks `keccak256(abi.encode(initial))`. To install a different signer atomically, use `activateWithSigner(next, proof)`. The successor proves possession over `keyProofHash(keccak256(abi.encode(next)), 0)` using the pre-update authority. The proof is the raw signature. The successor signs the first UserOp.
+
+The signed implementation and initializer are trusted code. The account has no scheme-specific retirement policy. Use credentials suitable for every signature the selected route requires. An unused setup approval has no expiry. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
 
 ### After installation
 
-[AccountUpdates](src/AccountUpdates.sol) provides independent `updateSigners` and `updateImplementation` operations. A single approval can bind both in that order. Each write advances the persistent epoch. The existing account also accepts expiring signed updates through `executeWithSignature`.
+[AccountUpdates](src/AccountUpdates.sol) keeps the `updateSigners` and `updateImplementation` selectors. The existing `updateSigners((address,bytes)[])` wire format accepts exactly one pair. A new pair requires a raw proof in a one-element `abi.encode(bytes[] proofs)` suffix. An unchanged pair needs no proof. A single authorization may bind both updates in that order. Each write advances the epoch. The current authority is `keccak256(abi.encode(implementation, epoch, signer))`.
 
-* ERC-4337 uses the `BL01` signature envelope. Mandatory updates commit in validation. Empty `callData` skips execution. The installed implementation receives any optional [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) atomic batch. A pending dispatch binds implementation, UserOp hash and exact calldata. A second validation or update is blocked while it is pending.
-* If the application reverts or exhausts its gas, a settled bundle retains the update, retirement and consumed authorization. Failed mandatory setup prevents application execution. An outer revert, including a later validation failure, rolls everything back.
-* The [Frames model](test/FrameSetup.sol) follows the [pinned EIP-8141 draft](https://github.com/ethereum/EIPs/blob/7dbd3287/EIPS/eip-8141.md). It verifies an ECDSA proof over the typed RLP request, optionally deploys in DEFAULT and checks the installed authority under STATICCALL in VERIFY. The driver models APPROVE and nonce consumption before one SENDER self-call. Static VERIFY rejects active one-time keys. A failed VERIFY unwinds deployment. A failed SENDER consumes the protocol nonce and reverts that call.
+* Direct relays use `executeWithSignature` for expiring updates. The self-call path uses the same upgrade checks.
+* ERC-4337 uses the `BL01` signature envelope. Mandatory updates commit in validation. Empty `callData` skips execution. The installed implementation receives any optional [ERC-7821](https://eips.ethereum.org/EIPS/eip-7821) atomic batch. A pending dispatch binds the implementation, UserOp hash and exact calldata and blocks a second validation or update.
+* If execution reverts or exhausts its gas, a settled bundle retains the update and consumed authorization. Failed setup prevents application execution. A reverted bundle rolls everything back.
+
+### Frames transport
+
+Only the [Frames receivers](src/transports/AccountFrames.sol) expose `verifyFrame`. They check the protocol caller and signed authority, then call [FrameClaims](src/transports/frames/FrameClaims.sol) statically with the current pair. The validator reads the current index, checks the allowed scope, verifies the claim over the transaction signature hash and permits one final SENDER self-call. Only APPROVE runs by delegatecall in the account.
+
+Supply `FrameClaims(factory, helper, proof, secpVerifier, sphincsVerifier)` with separately deployed contracts. The last two arguments map the sample verifier addresses to proof formats in this transport only. Other verifiers can expose [frameClaim](src/transports/frames/IFrameVerifier.sol). An unresolved claim fails VERIFY. The constructor checks code presence. Verify the supplied bytecode before deployment.
+
+The [model](test/FrameSetup.sol) follows [EIP-8141 at 7dbd3287](https://github.com/ethereum/EIPs/blob/7dbd3287/EIPS/eip-8141.md). Failed VERIFY unwinds DEFAULT deployment. Failed SENDER consumes the protocol nonce and reverts that call. Cancun tests model the new instructions and omit client fees and state-gas accounting. The [Yul helper](src/transports/frames/FrameHelper.yul) and [test creation code](test/fixtures/FrameCode.sol) are pinned to [9b9fda7](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895).
 
 ## Local measurements
 
-The [benchmark](script/measure-first-use.sh) replays signed transactions on disposable Cancun Anvil snapshots. Each comparison uses the same key material, a cold marker call, equal prefunding and no paymaster. The integrated measurements are from the [previous comparison](https://github.com/leekt/Bootloader/tree/b36c587). Gas limits for validation, execution and pre-verification were 480,000 / 180,000 / 60,000 for ECDSA and 2,000,000 / 180,000 / 250,000 for leanSPHINCS.
+The [benchmark](script/measure-first-use.sh) replays signed transactions on disposable Cancun Anvil snapshots with equal prefunding, a cold marker and no paymaster. Integrated values come from the [previous comparison](https://github.com/leekt/Bootloader/tree/b36c587).
 
-| First use | Account signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
+| First use | Signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Integrated ECDSA | 1 | 248 | 1,184 | 1,284 | 361,625 |
-| ECDSA | 2 | 568 | 1,504 | 1,604 | 435,819 |
-| Integrated leanSPHINCS | 1 | 280 | 6,784 | 6,884 | 590,870 |
-| leanSPHINCS | 2 | 6,168 | 12,672 | 12,772 | 857,653 |
+| ECDSA | 2 | 504 | 1,440 | 1,540 | 398,273 |
+| Integrated SPHINCS | 1 | 280 | 6,784 | 6,884 | 590,870 |
+| SPHINCS | 2 | 6,104 | 12,608 | 12,708 | 824,730 |
 
-A framed signature costs 67 bytes for ECDSA and 5,648 for the pinned leanSPHINCS test signer. Public bundler acceptance is unverified. The two-signature leanSPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit. Both leanSPHINCS measurements exceed the public validation gas setting. Frames uses modeled instructions on Cancun and omits client fee and state-gas accounting. The modeled first-use prefix exceeds the draft public gas limits.
+Each framed approval costs 67 bytes for ECDSA and 5,648 bytes for the pinned SPHINCS signer. Public bundler acceptance is unverified. The two-signature SPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit.
 
 | Component | Runtime bytes |
 | --- | ---: |
-| Bootloader | 5,419 |
-| BootloaderFactory | 2,313 |
-| Account4337 | 14,012 |
-| AccountDual | 14,270 |
-| AccountFrames | 10,821 |
-| FrameClaims | 2,232 |
-| Each adapter | 918 |
-
-The frozen runtime shrank from 11,093 bytes in the previous experiment. Each installed implementation now includes the shared update logic. The tradeoff favors a small, fixed address derivation contract when future transports are uncertain. Two large signatures remain a first-use constraint.
+| Bootloader | 3,192 |
+| BootloaderFactory | 1,934 |
+| Account4337 | 11,077 |
+| AccountDual | 11,581 |
+| AccountFrames | 7,758 |
+| FrameClaims | 1,872 |
+| Each adapter | 790 |
 
 ## Checks
 
-Use Foundry 1.9.0, Solidity 0.8.28 and the pinned submodules. The comparison script runs the original Lean, Bunker, signed execution and delegation suites from commit `22cc120f` in a temporary directory.
+Use Foundry 1.9.0, Solidity 0.8.28 and the pinned submodules. The baseline script runs commit `22cc120f` in a temporary directory.
 
 ```sh
 git submodule update --init lib/lean-account lib/bunker lib/leekt-bunker lib/oz-bunker

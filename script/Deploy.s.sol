@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {Script, console2} from "forge-std/Script.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 
-/// @notice Only the fixed issuer, its Bootloader and the three native verifier identities.
+/// @notice Deploy the canonical issuer and Bootloader independently of any wallet's verifiers.
 contract Deploy is Script {
     function run() external returns (BootloaderFactory deployer) {
         bytes memory code = vm.getCode("BootloaderFactory.sol:BootloaderFactory");
@@ -18,8 +18,5 @@ contract Deploy is Script {
         deployer = BootloaderFactory(issuer);
         console2.log("Factory", issuer);
         console2.log("Bootloader", address(deployer.bootloader()));
-        console2.log("Reusable ECDSA", address(deployer.ecdsaVerifier()));
-        console2.log("One-time ECDSA", address(deployer.oneTime()));
-        console2.log("leanSPHINCS", address(deployer.leanSphincsVerifier()));
     }
 }
