@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {VmSafe} from "forge-std/Vm.sol";
+import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
+import {FrameModel, Secp256k1VerifierModel} from "../FrameModel.sol";
+import {FramesSupport} from "../../src/transports/AccountFrames.sol";
+import {FactoryAdapter} from "../../src/transports/FactoryAdapters.sol";
+import {PrototypeSetup} from "./PrototypeSetup.sol";
+
+/// @dev Replace only the new EVM instructions on Cancun. Even APPROVE must work under STATICCALL.
+/// The driver observes the successful APPROVE instruction and applies its protocol effects outside VERIFY.
+contract StaticInstructions {
+    FrameModel private immutable MODEL;
+    uint256 private immutable INDEX;
+
+    constructor(FrameModel model, uint256 index) {
+        MODEL = model;
+        INDEX = index;
+    }
+
+    fallback(bytes calldata data) external returns (bytes memory) {
+        require(address(this) == MODEL.sender() && msg.sender == address(0xaa));
+        uint256 arg = uint256(bytes32(data[1:33]));
+        if (data[0] == 0x01) {
+            if (arg == 8) return abi.encode(MODEL.sigHash());
+            if (arg == 9) return abi.encode(INDEX + 2);
+            if (arg == 10) return abi.encode(INDEX);
+        }
+        if (data[0] == 0x02) {
+            uint256 index = uint256(bytes32(data[33:65]));
+            if (index == INDEX + 1 && arg == 0) return abi.encode(MODEL.sender());
+            if (index == INDEX + 1 && arg == 2) return abi.encode(uint256(2));
+            if (index == INDEX && arg == 6) return abi.encode(MODEL.allowedScope());
+        }
+        if (data[0] == 0x03) {
+            return abi.encode(MODEL.hasClaim(address(uint160(arg)), bytes32(data[33:65]), bytes32(data[65:97])));
+        }
+        if (data[0] == 0x04 && arg == MODEL.allowedScope() && arg == 3) return "";
+        revert("unexpected frame instruction");
+    }
+}
+
+/// @dev EIP-8141 at ethereum/EIPs 7dbd3287, single ECDSA PROOF, optional DEFAULT,
+/// self VERIFY and one SENDER. No client, multidimensional gas accounting or fee collection.
+abstract contract FrameSetup is PrototypeSetup {
+    using RLP for RLP.Encoder;
+
+    address internal constant SECP = address(0x81a1);
+    FrameModel internal model;
+
+    struct Request {
+        uint64 nonce;
+        bytes deploy;
+        bytes action;
+        bytes32 authority;
+        bytes32 key;
+        bytes proof;
+    }
+
+    error WrongNonce();
+    error VerificationFailed(bytes reason);
+    error MissingApproval();
+
+    function _setupFrames() internal virtual override {
+        super._setupFrames();
+        model = new FrameModel();
+        vm.etch(SECP, type(Secp256k1VerifierModel).runtimeCode);
+    }
+
+    function _frameHeader(uint256 mode, uint256 flags, address to, uint256 gasLimit, uint256 stateLimit)
+        private
+        pure
+        returns (RLP.Encoder memory)
+    {
+        return RLP.encoder()
+            .push(mode)
+            .push(flags)
+            .push(to)
+            .push(RLP.encoder().push(gasLimit).push(stateLimit))
+            .push(uint256(0));
+    }
+
+    function _frameHash(Request memory req) internal view returns (bytes32) {
+        // The proof frame commits to [claim, length], including the zero message for sig_hash.
+        RLP.Encoder memory elided = RLP.encoder().push(abi.encodePacked(req.key, bytes32(0))).push(uint256(65));
+        RLP.Encoder memory frames = RLP.encoder().push(_frameHeader(3, 0, SECP, 6_000, 0).push(elided));
+        if (req.deploy.length != 0) {
+            frames.push(_frameHeader(0, 0, address(adapterFrames), 500_000, 1_500_000).push(req.deploy));
+        }
+        frames.push(_frameHeader(1, 3, proxy, 90_000, 0).push(abi.encodeCall(FramesSupport.verifyFrame, req.authority)));
+        frames.push(_frameHeader(2, 0, proxy, 300_000, 500_000).push(req.action));
+        RLP.Encoder memory fees = RLP.encoder().push(uint256(2 ether)).push(uint256(1 gwei));
+        RLP.Encoder memory txData = RLP.encoder()
+            .push(block.chainid)
+            .push(RLP.encoder())
+            .push(uint256(req.nonce))
+            .push(proxy)
+            .push(frames)
+            .push(fees)
+            .push(RLP.encoder());
+        return keccak256(bytes.concat(hex"06", txData.encode()));
+    }
+
+    function _request(bytes memory deploy, bytes memory action, uint256 key)
+        internal
+        view
+        returns (Request memory req)
+    {
+        req.nonce = vm.getNonce(proxy);
+        req.deploy = deploy;
+        req.action = action;
+        req.authority = deploy.length == 0
+            ? account.authorityHash()
+            : keccak256(abi.encode(address(onlyFrames), uint256(1), _list(owner)));
+        req.key = bytes32(uint256(uint160(vm.addr(key))));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _frameHash(req));
+        req.proof = abi.encodePacked(v - 27, r, s);
+    }
+
+    function _deployment(address destination) internal view returns (bytes memory) {
+        bytes memory setup = _setup(destination);
+        return
+            abi.encodeCall(
+                FactoryAdapter.createAccount, (_list(owner), setup, _approval(address(adapterFrames), setup))
+            );
+    }
+
+    /// @dev An external boundary lets invalid transactions unwind the entire modeled prefix, including DEFAULT.
+    function processFrame(Request calldata req) external returns (bool, bytes memory) {
+        require(msg.sender == address(this));
+        require(req.nonce == vm.getNonce(proxy), WrongNonce());
+        require(req.proof.length == 65);
+        model.begin(proxy, _frameHash(req));
+        model.proofFrame(SECP, req.key, 0, req.proof);
+        if (req.deploy.length != 0) {
+            vm.prank(FRAME_CALLER, FRAME_CALLER);
+            (bool created, bytes memory result) = address(adapterFrames).call(req.deploy);
+            require(created && abi.decode(result, (address)) == proxy);
+        }
+        require(proxy.code.length != 0);
+        model.verifyFrame(3);
+        _verify(req.deploy.length != 0 ? 2 : 1, req.authority);
+        vm.prank(proxy);
+        model.approve(3);
+        require(model.senderApproved() && model.payer() == proxy);
+        vm.setNonce(proxy, vm.getNonce(proxy) + 1);
+        vm.prank(proxy, proxy);
+        return proxy.call(req.action);
+    }
+
+    function _verify(uint256 index, bytes32 authority) private {
+        address helper = claims.frameHelper();
+        vm.etch(helper, address(new StaticInstructions(model, index)).code);
+        vm.startStateDiffRecording();
+        vm.prank(FRAME_CALLER, FRAME_CALLER);
+        (bool ok, bytes memory reason) = proxy.staticcall(abi.encodeCall(FramesSupport.verifyFrame, authority));
+        VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
+        require(ok, VerificationFailed(reason));
+        bytes32 approve = keccak256(abi.encodePacked(uint8(4), uint256(3)));
+        for (uint256 i; i < trace.length; ++i) {
+            VmSafe.AccountAccess memory a = trace[i];
+            if (
+                a.kind == VmSafe.AccountAccessKind.DelegateCall && a.account == helper && !a.reverted
+                    && keccak256(a.data) == approve
+            ) return;
+        }
+        revert MissingApproval();
+    }
+
+    function _sender(bytes memory action) internal returns (bytes memory result) {
+        Request memory req = _request("", action, OWNER_KEY);
+        bool success;
+        (success, result) = this.processFrame(req);
+        assertTrue(success);
+        assertEq(vm.getNonce(proxy), req.nonce + 1);
+    }
+}

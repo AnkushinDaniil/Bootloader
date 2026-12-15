@@ -7,14 +7,12 @@ import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Signer, Signers} from "./Signer.sol";
 import {Secp256k1Verifier, LeanSphincs7913} from "./Verifiers.sol";
-import {FrameLogic} from "./FrameLogic.sol";
 
-/// @dev Shared infrastructure is deployed identically even on chains without Frames.
+/// @dev Only the native verifier identities are part of the canonical deployment.
 library LeanSetup {
     struct Verifiers {
         IERC7913SignatureVerifier ecdsa;
         IERC7913SignatureVerifier sphincs;
-        FrameLogic frames;
         IERC7913SignatureVerifier oneTime;
     }
 
@@ -22,13 +20,11 @@ library LeanSetup {
         v.ecdsa = new Secp256k1Verifier();
         v.oneTime = new Secp256k1Verifier();
         v.sphincs = new LeanSphincs7913();
-        v.frames = new FrameLogic(v.ecdsa, v.oneTime, v.sphincs);
     }
 }
 
 /// @dev Lean's ordered N-of-N policy and signer layout with native ERC-7913 verification.
 abstract contract LeanAuth {
-    FrameLogic public immutable frameLogic;
     IERC7913SignatureVerifier public immutable ecdsaVerifier;
     IERC7913SignatureVerifier public immutable leanSphincsVerifier;
     IERC7913SignatureVerifier public immutable oneTime;
@@ -50,14 +46,6 @@ abstract contract LeanAuth {
     error InvalidKeySet();
     error RotationRequired();
 
-    constructor(LeanSetup.Verifiers memory verifiers) {
-        require(verifiers.ecdsa != verifiers.oneTime, InvalidKeySet());
-        frameLogic = verifiers.frames;
-        ecdsaVerifier = verifiers.ecdsa;
-        leanSphincsVerifier = verifiers.sphincs;
-        oneTime = verifiers.oneTime;
-    }
-
     function _history() private pure returns (History storage state) {
         bytes32 slot = SlotDerivation.erc7201Slot("bootloader.storage.RetiredECDSA");
         assembly ("memory-safe") { state.slot := slot }
@@ -73,14 +61,6 @@ abstract contract LeanAuth {
 
     function updateNonce() public view returns (uint256) {
         return _nonce().value;
-    }
-
-    function _executionNonce() internal pure returns (StorageSlot.Uint256Slot storage) {
-        return StorageSlot.getUint256Slot(SlotDerivation.erc7201Slot("bootloader.storage.ExecutionNonce"));
-    }
-
-    function executionNonce() public view returns (uint256) {
-        return _executionNonce().value;
     }
 
     function signers() external view returns (Signer[] memory) {

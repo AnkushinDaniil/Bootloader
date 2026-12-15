@@ -14,7 +14,7 @@ import {LeanHandoff} from "../src/handoffs/LeanHandoff.sol";
 import {Test} from "forge-std/Test.sol";
 import {IVerifier} from "lean/src/IVerifier.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {LeanSetup} from "../src/LeanAuth.sol";
+import {IntegratedSetup} from "../src/integrated/IntegratedAuth.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
@@ -209,8 +209,9 @@ abstract contract BootSetup is Test {
     }
 
     function _compatible() internal returns (Bootloader) {
-        LeanSetup.Verifiers memory v =
-            LeanSetup.Verifiers(boot.ecdsaVerifier(), boot.leanSphincsVerifier(), boot.frameLogic(), boot.oneTime());
+        IntegratedSetup.Verifiers memory v = IntegratedSetup.Verifiers(
+            boot.ecdsaVerifier(), boot.leanSphincsVerifier(), boot.frameLogic(), boot.oneTime()
+        );
         return Bootloader(payable(deployCode("Bootloader.sol:Bootloader", abi.encode(v))));
     }
 
