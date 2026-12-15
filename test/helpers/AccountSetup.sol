@@ -86,7 +86,7 @@ abstract contract AccountSetup is Test {
         );
         issuer = BootloaderFactory(_deploy("BootloaderFactory.sol:BootloaderFactory", ""));
         core = issuer.bootloader();
-        bytes memory init = bytes.concat(vm.getCode("AccountModular.sol:AccountModular"), abi.encode(issuer));
+        bytes memory init = vm.getCode("AccountModular.sol:AccountModular");
         implementation = _deployCode(init);
         // Upgrade tests install the same account at a second address. Transport changes never need this.
         nextImplementation = _deployCode(init, bytes32(uint256(1)));
@@ -227,24 +227,37 @@ abstract contract AccountSetup is Test {
             );
     }
 
+    function _migration(address target, bytes memory initData) internal pure returns (bytes[] memory calls) {
+        calls = new bytes[](1);
+        calls[0] = abi.encodeCall(Bootloader.migrate, (target, initData));
+    }
+
+    function _bootHash(address sender, address route, Signer memory active, uint256 nonce, bytes[] memory calls)
+        internal
+        view
+        returns (bytes32)
+    {
+        bytes32 state = keccak256(abi.encode(address(core), nonce, active));
+        bytes memory hashes;
+        for (uint256 i; i < calls.length; ++i) {
+            hashes = bytes.concat(hashes, keccak256(calls[i]));
+        }
+        return _typed(
+            sender,
+            keccak256(
+                abi.encode(
+                    keccak256("Execute(bytes32 state,address route,bytes[] calls)"), state, route, keccak256(hashes)
+                )
+            )
+        );
+    }
+
     function _installationHash(address route, Signer memory initial, address target, bytes memory initData)
         internal
         view
         returns (bytes32)
     {
-        bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
-        return _typed(
-            issuer.getAddress(initial),
-            keccak256(
-                abi.encode(
-                    keccak256("Migrate(bytes32 state,address route,address implementation,bytes initData)"),
-                    state,
-                    route,
-                    target,
-                    keccak256(initData)
-                )
-            )
-        );
+        return _bootHash(issuer.getAddress(initial), route, initial, 0, _migration(target, initData));
     }
 
     function _approval(address route, address target, bytes memory initData) internal view returns (bytes memory) {
@@ -309,7 +322,7 @@ abstract contract AccountSetup is Test {
 
     function _create(bytes memory initData) private {
         bytes memory approval = _approval(address(this), implementation, initData);
-        assertEq(issuer.createAndMigrate(_ecdsa(owner), implementation, initData, approval), proxy);
+        assertEq(issuer.createAccount(_ecdsa(owner), _migration(implementation, initData), approval), proxy);
         assertEq(_target(), implementation);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
@@ -357,7 +370,7 @@ abstract contract AccountSetup is Test {
         bytes memory approval = _approval(address(adapter4337), implementation, setup);
         bytes memory initCode = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, implementation, setup, approval))
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, _migration(implementation, setup), approval))
         );
         op = _op(proxy, initCode, _mark());
         bytes32 state = keccak256(abi.encode(implementation, uint256(1), initial));

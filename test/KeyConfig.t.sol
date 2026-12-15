@@ -4,7 +4,6 @@ pragma solidity ^0.8.28;
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {KEY_CONFIG_SLOT} from "../src/Constants.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
-import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
@@ -12,8 +11,6 @@ import {AccountSetup} from "./helpers/AccountSetup.sol";
 /// @dev Test-only alternative. Store the whole credential in one ABI-encoded bytes value.
 contract EncodedKeyAccount is AccountModular {
     bytes32 private constant SLOT = keccak256("test.encodedKey");
-
-    constructor(BootloaderFactory factory) AccountModular(factory) {}
 
     function _signer() internal view override returns (Signer memory current) {
         bytes memory data = StorageSlot.getBytesSlot(SLOT).value;
@@ -35,7 +32,7 @@ contract EncodedKeyAccount is AccountModular {
 contract KeyConfigTest is AccountSetup {
     function testStorageChangePreservesSignerThenRotatesAndValidates() public {
         _direct(_aa());
-        address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", abi.encode(issuer));
+        address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", "");
         bytes32 hash = account.signerHash();
         assertEq(address(uint160(uint256(vm.load(proxy, KEY_CONFIG_SLOT)))), address(ecdsaVerifier));
         bytes memory setup = abi.encodeCall(EncodedKeyAccount.importSigner, ());
@@ -60,7 +57,7 @@ contract KeyConfigTest is AccountSetup {
 
     function testChangingStorageWithoutImportingTheKeyReverts() public {
         _direct(_aa());
-        address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", abi.encode(issuer));
+        address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", "");
         bytes memory execution = _single(1, _code(next, ""));
         bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(execution, DEADLINE));
         vm.expectRevert(AccountAuth.InvalidImplementation.selector);

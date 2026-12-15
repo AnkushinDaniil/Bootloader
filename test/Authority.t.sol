@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
+import {Bootloader} from "../src/Bootloader.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
@@ -18,11 +19,13 @@ contract SharedAuthorityTest is AccountSetup {
         bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
 
         bytes memory proof = _raw(OWNER_KEY, _proofDigest(state, next));
-        bytes memory setup = abi.encodeCall(AccountModular.activateWithSigner, (next, proof, _one(_aa())));
-        bytes memory approval = _sig(OTHER_KEY, _installationHash(address(adapter4337), initial, implementation, setup));
+        bytes memory setup = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(next)), _one(_aa())));
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(Bootloader.setSigner, (next, proof));
+        calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, setup));
+        bytes memory approval = _sig(OTHER_KEY, _bootHash(proxy, address(adapter4337), initial, 0, calls));
         bytes memory initCode = abi.encodePacked(
-            address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, implementation, setup, approval))
+            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (initial, calls, approval))
         );
         PackedUserOperation memory op = _op(proxy, initCode, _mark());
         state = keccak256(abi.encode(implementation, uint256(2), next));

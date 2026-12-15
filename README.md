@@ -1,6 +1,6 @@
 # Bootloader
 
-[BootloaderFactory](src/BootloaderFactory.sol) deploys a deterministic ERC-1967 proxy. [Bootloader](src/Bootloader.sol) sets its initial ERC-7913 signer and verifies the signed installation of the owner's chosen implementation.
+[BootloaderFactory](src/BootloaderFactory.sol) deploys a deterministic ERC-1967 proxy. [Bootloader](src/Bootloader.sol) initializes one ERC-7913 signer. The owner can rotate the signer, migrate to an implementation, or approve both together.
 
 The [examples](src/examples) show how a wallet can install [AccountModular](src/examples/AccountModular.sol) and add or remove transports at runtime. The canonical contracts have no dependency on the examples.
 
@@ -20,8 +20,8 @@ The [example](test/TransportLifecycle.t.sol) prints the proxy, implementation, s
 
 | Source | Responsibility |
 | --- | --- |
-| [BootloaderFactory](src/BootloaderFactory.sol) and [Bootloader](src/Bootloader.sol) | Predict and create the proxy, set the initial signer and verify the signed installation. |
-| [auth](src/auth) and [constants](src/Constants.sol) | Store the initial signer, verify signatures and compute the authority and EIP-712 digests. |
+| [BootloaderFactory](src/BootloaderFactory.sol) and [Bootloader](src/Bootloader.sol) | Predict and create the proxy, initialize its signer and verify signed signer changes and migrations. |
+| [auth](src/auth) and [constants](src/Constants.sol) | Store the active signer and update nonce, verify approvals and key proofs, and install the destination. |
 
 ### Example contracts
 
@@ -54,43 +54,97 @@ For a custom transport, deploy the module, choose its selectors and optionally a
 
 ### First use
 
-The [factory](src/BootloaderFactory.sol) is the sole CREATE2 issuer. Every route derives the account from the same initial signer and the same Bootloader.
+[BootloaderFactory](src/BootloaderFactory.sol) is the sole CREATE2 issuer. The proxy constructor calls `Bootloader.initialize(initial)` once. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. Prediction makes no verifier calls. The [example verifiers](src/examples/Verifiers.sol) use a 20-byte secp256k1 address or a 36-byte SPHINCS public key.
 
 ```text
 initial  = (address verifier, bytes key)
-setup    = abi.encodeCall(Bootloader.setSigner, initial)
+setup    = abi.encodeCall(Bootloader.initialize, initial)
 creation = ERC1967Proxy.creationCode || abi.encode(bootloader, setup)
 proxy    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-The [deployment vectors](src/examples/vectors.json) predict `0xEB0315998326ef7a8Dfa2A9Daca65221c0c3e19a`. Identical deployment inputs give the same proxy address on different chains. Rotating the signer changes local authority. The initial pair still controls first use on chains where the account remains undeployed.
+The signed calls, route, destination and destination initializer stay outside CREATE2. Use the same [deployment vectors](src/examples/vectors.json) on each chain. Rotation changes the current signer on the chain where it executes. The initial pair still controls first use on chains where the proxy remains undeployed.
 
-**PoC vector change since `da897a8`.** The factory creation code embeds the Bootloader creation code. The formula stayed fixed, while the new bytecode changed the deterministic inputs. Use a matching factory and vector file on every chain.
+**PoC vector change since `b7b5704`.** The factory embeds the new Bootloader bytecode and the proxy constructor now calls `initialize`.
 
-| Address | `da897a8` | Current build |
+| Address | `b7b5704` | Current build |
 | --- | --- | --- |
-| Factory | `0x125542Ddcc3dA94Bf59D76cf1184A12F50616cFb` | `0xb686Fd851502b77C0fD1E5eF2722393b90b5893C` |
-| Bootloader | `0x7125Ba47975E096DD794582AD375598d95bF58E8` | `0xD63E58775AA72d37609427b9BB0A84e44321F183` |
-| Example ECDSA proxy | `0x15F278142BF725A5586ba218f7B2c0fD9e6230b8` | `0xEB0315998326ef7a8Dfa2A9Daca65221c0c3e19a` |
+| Factory | `0xb686Fd851502b77C0fD1E5eF2722393b90b5893C` | `0x7B29F1a15203129B95b0aB025243580BB6456A60` |
+| Bootloader | `0xD63E58775AA72d37609427b9BB0A84e44321F183` | `0xf9ced5BC4def704C276fb6B701188A1c9098881e` |
+| Example ECDSA proxy | `0xEB0315998326ef7a8Dfa2A9Daca65221c0c3e19a` | `0xa357B7b4Ec7B8D416CD6161D7D459f6844702e76` |
 
-1. Choose a deployed [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier and a nonempty key. The [example verifiers](src/examples/Verifiers.sol) accept a 20-byte secp256k1 address or a 36-byte SPHINCS public key. Address prediction makes no verifier calls.
-2. Select the destination and encode its initializer. For `AccountModular`, include the initial routes. An empty list leaves the direct signed update path available.
-3. Compute `state = keccak256(abi.encode(bootloader, uint256(0), initial))`. Sign `Migrate(bytes32 state,address route,address implementation,bytes initData)` with the initial signer. The route is the adapter or relayer calling `factory.createAndMigrate`. Sign the exact target address and initializer bytes.
-4. Use the EIP-712 domain `Bootloader`, version `1`, chain ID and predicted proxy for installation and direct updates. Encode each approval as `uint16_be(length) || rawSignature`. The factory deploys and installs in one transaction. A failed setup rolls back creation. The factory refuses to repeat first use for a deployed proxy.
+### Signed Bootloader calls
 
-The [installation code](src/auth/AccountAuth.sol) writes the signed [ERC-1967](https://eips.ethereum.org/EIPS/eip-1967) implementation, then calls the proxy with the exact signed initializer. The initializer sees the proxy as `msg.sender` and the new implementation in the slot. It must revert on failure. First use requires at least a four-byte selector and a deployed target distinct from the proxy and Bootloader. A redirect to another implementation reverts. The Bootloader never queries UUPS, a destination activation slot or `authorityHash()`.
+Call `factory.createAccount(initial, calls, signature)` once. The factory deploys the proxy and forwards the original caller as `route` to `Bootloader.executeWithSignature(route, calls, signature)`. The proxy checks one approval from the current signer over the complete ordered list of self-calls. Each entry is raw ABI calldata.
 
-**Only sign a trusted implementation and a known initializer.** A successful call cannot prove an arbitrary account configured its keys. A permissive fallback could silently accept incorrect calldata. Review the target's ABI and intended policy before signing. Simulate the signed setup locally and check the destination's effective authority before submitting. The example account maintains its own activation record and nonce. Its initial nonce is one, or two with a signer change.
+| Allowed calls | Result | Nonce change |
+| --- | --- | ---: |
+| `[setSigner(next, proof)]` | Stay on Bootloader with the selected signer. | +1 |
+| `[migrate(implementation, initData)]` | Install the destination and run its initializer. | +1 |
+| `[setSigner(next, proof), migrate(implementation, initData)]` | Replace the signer and install the destination atomically. | +2 |
 
-```solidity
-AccountModular.Transport[] memory routes = new AccountModular.Transport[](1);
-routes[0] = TransportConfigs.erc4337(module4337);
-bytes memory initData = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), routes));
+Only the proxy itself can call `setSigner` and `migrate`. Migration is always last. A failed approval, proof or initializer rolls back the entire call, including creation when applicable. The factory rejects an existing proxy.
+
+**To [migrate later](test/BootloaderExecution.t.sol)**, read `signer()` and `updateNonce()` on the deployed proxy. The current signer approves a fresh call list. The relayer named in the approval calls `executeWithSignature` directly on the proxy. A proxy still running Bootloader has no application execution or AA transport. For first use through ERC-4337 or Frames, include migration to a compatible account before validation.
+
+#### Wallet signing
+
+Use the [EIP-712](https://eips.ethereum.org/EIPS/eip-712#definition-of-encodedata) domain `Bootloader`, version `1`, the chain ID and the predicted proxy as verifying contract. Compute `state = keccak256(abi.encode(bootloader, updateNonce, currentSigner))` with the signer as one ABI tuple. At creation the nonce is zero and the current signer is `initial`.
+
+* The current signer signs `Execute(bytes32 state,address route,bytes[] calls)`. At creation the route is the adapter or direct caller of the factory. Later it is the caller of the proxy. Pass the raw calls to the typed-data encoder. The array hash is the hash of the concatenated element hashes.
+* For a different signer, include its raw proof over `AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)` using the same state, `keccak256(abi.encode(next))` and index zero. A retained signer takes an empty proof.
+* Frame the outer approval as `uint16_be(length) || rawSignature`. Bootloader approvals have no deadline. Each successful action advances the nonce, including when an earlier signer is restored.
+
+This ethers v6 example deploys with a signer change and migrates in a second transaction. Use a factory contract connected to the relayer, the compiled Bootloader and AccountModular interfaces, and two test wallets. Run the snippet inside an async function with the chain ID, the ERC-7913 secp256k1 verifier address and the destination implementation address. The example uses an empty transport list.
+
+```js
+const { AbiCoder, Contract, concat, dataLength, keccak256, toBeHex } = require("ethers");
+const abi = AbiCoder.defaultAbiCoder();
+const pair = "tuple(address verifier,bytes key)";
+const initial = [verifier, owner.address];
+const next = [verifier, successor.address];
+const proxy = await factory["getAddress((address,bytes))"](initial);
+const bootloader = await factory.bootloader();
+const boot = new Contract(proxy, bootInterface, factory.runner);
+const route = await factory.runner.getAddress();
+const domain = { name: "Bootloader", version: "1", chainId, verifyingContract: proxy };
+const state = (signer, nonce) => keccak256(abi.encode(
+  ["address", "uint256", pair], [bootloader, nonce, signer]
+));
+const execute = { Execute: [
+  { name: "state", type: "bytes32" }, { name: "route", type: "address" },
+  { name: "calls", type: "bytes[]" }
+] };
+const accept = { AcceptKey: [
+  { name: "state", type: "bytes32" }, { name: "nextSigners", type: "bytes32" },
+  { name: "index", type: "uint256" }
+] };
+const frame = raw => concat([toBeHex(dataLength(raw), 2), raw]);
+const before = state(initial, 0);
+const nextHash = keccak256(abi.encode([pair], [next]));
+const proof = await successor.signTypedData(domain, accept, {
+  state: before, nextSigners: nextHash, index: 0
+});
+const rotate = bootInterface.encodeFunctionData("setSigner", [next, proof]);
+const approval = await owner.signTypedData(domain, execute, { state: before, route, calls: [rotate] });
+await (await factory.createAccount(initial, [rotate], frame(approval))).wait();
+
+const init = modularInterface.encodeFunctionData("activate", [nextHash, []]);
+const migrate = bootInterface.encodeFunctionData("migrate", [implementation, init]);
+const current = state(await boot.signer(), await boot.updateNonce());
+const sig = await successor.signTypedData(domain, execute, { state: current, route, calls: [migrate] });
+await (await boot.executeWithSignature(route, [migrate], frame(sig))).wait();
 ```
 
-To replace the signer at first use, encode `AccountModular.activateWithSigner(next, proof, routes)`. The successor supplies a raw proof over `AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)` with the pre-installation state, `keccak256(abi.encode(next))` and index zero. The successor signs the first UserOp. The [first-use tests](test/Authority.t.sol) construct both approvals independently.
+For a single transaction, have the owner approve `[rotate, migrate]` against `before` and pass that list to the factory. The [first UserOp test](test/Authority.t.sol) uses this order with an ERC-4337 route, then signs the UserOp with the successor.
+
+The [installation code](src/auth/AccountAuth.sol) checks that the destination has code and is distinct from the proxy and Bootloader. It switches the ERC-1967 implementation and calls the proxy with the signed initializer. The initializer sees the proxy as `msg.sender`. It must have at least a four-byte selector and revert on failure. A redirect to another implementation reverts. Bootloader does not require UUPS, a particular activation slot or a destination authority getter.
+
+**Review the destination's effective authority before signing.** A permissive fallback can accept incorrect setup bytes. AccountModular checks the expected signer hash and continues the shared nonce. A foreign account defines its own key configuration and replay rules.
 
 ### Runtime changes
+
+Once AccountModular is active, use its expiring `executeWithSignature(change, deadline, signatures)` for relayed updates. The Bootloader call list applies only while Bootloader is installed.
 
 To add Frames through a relayer, build a standalone update, have the current signer sign the digest, then submit the framed signature.
 
@@ -127,13 +181,13 @@ The [destination tests](test/Destinations.t.sol) exercise first use and validati
 
 Both two-key Bunker examples deliberately grant **either key** authority. The Bootloader has no one-time key policy. Use fresh signing streams for each chain. The tests exercise these policies locally.
 
-A separate local check used [Kernel at `6a098bc`](https://github.com/zerodevapp/kernel/blob/6a098bc8f9a7001fe7ae801368e96a5ee635ddb1/src/Kernel.sol) and its ECDSA validator. First use and a validation-time switch both succeeded, followed by a fresh root-validator UserOp. The initializer used `0x01 || validator[20]`, a zero hook, the packed owner address and empty hook data and configuration. Kernel is outside the default suite.
+A separate local check on the previous factory ABI used [Kernel at `6a098bc`](https://github.com/zerodevapp/kernel/blob/6a098bc8f9a7001fe7ae801368e96a5ee635ddb1/src/Kernel.sol) and its ECDSA validator. First use and a validation-time switch both succeeded, followed by a fresh root-validator UserOp. The initializer used `0x01 || validator[20]`, a zero hook, the packed owner address and empty hook data and configuration. Kernel is outside the default suite.
 
 ## Protocol behavior
 
 ### ERC-4337
 
-The [factory adapter](src/examples/transports/FactoryAdapters.sol) accepts the configured SenderCreator. Sign setup first, include it in `initCode`, then sign the UserOp using the installed authority. The account has no scheme-specific retirement policy. Choose credentials suitable for every required signature. An unused installation approval has no expiry. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
+The [factory adapter](src/examples/transports/FactoryAdapters.sol) accepts the configured SenderCreator. Sign the Bootloader calls with the adapter as `route`, build `initCode = adapter[20] || abi.encodeCall(FactoryAdapter.createAccount, (initial, calls, signature))`, then sign the UserOp using the installed authority. The account has no scheme-specific retirement policy. Choose credentials suitable for every required signature. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
 
 An ordinary UserOp signs `Execution(bytes32 state,bytes32 userOpHash)`. For an update, use the proxy's `validationUpdateHash(userOpHash, change)` and encode `"BL01" || uint32_be(change.length) || change || framedSignature`. Use empty `callData` for an update alone, including when removing ERC-4337 through itself.
 
@@ -241,27 +295,27 @@ The [RPC check](script/check-estimation.cjs) observed these `preOpGas` values on
 
 | Request | Dummy | Scoped estimate | Signed |
 | --- | ---: | ---: | ---: |
-| Ordinary | 120,193 | 128,868 | 124,283 |
-| Signer rotation and execution | 121,626 | 167,551 | 162,519 |
+| Ordinary | 117,801 | 126,476 | 121,891 |
+| Signer rotation and execution | 119,234 | 164,060 | 159,028 |
 
 The [benchmark](script/measure-first-use.sh) replays signed first-use transactions through [EntryPoint v0.9](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) on a disposable Cancun Anvil node. Each case installs the ERC-4337 module and runs one marker call with no paymaster. Public bundler acceptance is unverified.
 
 | Signer | Signatures | initCode bytes | ABI UserOp bytes | handleOps bytes | Receipt gas |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ECDSA | 2 | 856 | 1,792 | 1,892 | 601,576 |
-| SPHINCS | 2 | 6,456 | 12,960 | 13,060 | 1,030,157 |
+| ECDSA | 2 | 1,016 | 1,952 | 2,052 | 604,217 |
+| SPHINCS | 2 | 6,616 | 13,120 | 13,220 | 1,031,812 |
 
 Each framed approval is 67 bytes for ECDSA or 5,648 bytes for SPHINCS. The SPHINCS UserOp exceeds the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) 8,192-byte limit.
 
 | Contract | Runtime bytes |
 | --- | ---: |
-| Bootloader | 2,972 |
-| BootloaderFactory | 1,934 |
-| AccountModular | 14,014 |
+| Bootloader | 4,615 |
+| BootloaderFactory | 1,977 |
+| AccountModular | 13,360 |
 | Transport4337 | 5,167 |
 | Transport1271 | 1,334 |
 | Transport7710 | 3,128 |
 | DelegationManager | 4,198 |
 | TransportFrames | 834 |
 | FrameClaims | 1,937 |
-| Each factory adapter | 790 |
+| Each factory adapter | 881 |

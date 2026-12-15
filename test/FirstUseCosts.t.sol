@@ -54,7 +54,7 @@ contract FirstUseCosts is AccountSetup {
         assertEq(signature.length, pq ? 5648 : 67);
         bytes memory init = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, implementation, setup, signature))
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, _migration(implementation, setup), signature))
         );
         vm.deal(sender, 5 ether);
         PackedUserOperation memory op = _op(sender, init, _mark());

@@ -58,7 +58,7 @@ issuer=$(deploy_deterministic BootloaderFactory BootloaderFactory)
 core=$(cast call --rpc-url "$url" "$issuer" 'bootloader()(address)')
 [[ "$core" == "$(jq -r .bootloader "$vectors")" ]]
 transport=$(deploy_deterministic Transport4337 Transport4337)
-modular=$(deploy_deterministic AccountModular AccountModular "$(cast abi-encode 'f(address)' "$issuer")")
+modular=$(deploy_deterministic AccountModular AccountModular)
 [[ "$(cast to-checksum "$transport")" == "$(jq -r .transport4337 "$vectors")" ]]
 [[ "$(cast to-checksum "$modular")" == "$(jq -r .modular "$vectors")" ]]
 deploy_deterministic FactoryAdapters Factory4337 "$(cast abi-encode 'f(address,address)' "$issuer" "$creator")" >/dev/null

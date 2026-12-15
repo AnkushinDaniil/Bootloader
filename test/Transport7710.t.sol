@@ -366,7 +366,7 @@ contract Transport7710Test is AccountSetup {
         bytes memory init =
             abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), _one(_delegation())));
         bytes memory sig = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, init));
-        address second = issuer.createAndMigrate(initial, implementation, init, sig);
+        address second = issuer.createAccount(initial, _migration(implementation, init), sig);
         AccountModular wallet = AccountModular(payable(second));
 
         // Align authority hashes so the explicit account field is the only difference between permissions.
@@ -487,7 +487,7 @@ contract Transport7710Test is AccountSetup {
         bytes memory updates = _single(1, _proven(other, OWNER_KEY));
         Redemption memory r = _grant(TRY, _action(mark), GAS, updates);
         vm.expectCall(address(marker), mark, 0);
-        vm.expectRevert(abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, uint256(0)));
+        vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, uint256(0)));
         _redeem(r);
         _unchanged();
         updates = _pair(1, _proven(other, OTHER_KEY), _code(nextImplementation, _activate(_ecdsa(other))));

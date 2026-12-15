@@ -17,14 +17,12 @@ abstract contract FactoryAdapter {
         CALLER = caller;
     }
 
-    function createAccount(
-        Signer calldata initial,
-        address implementation,
-        bytes calldata initData,
-        bytes calldata approval
-    ) external returns (address) {
+    function createAccount(Signer calldata initial, bytes[] calldata calls, bytes calldata signature)
+        external
+        returns (address)
+    {
         require(msg.sender == CALLER, Unauthorized());
-        return factory.createAndMigrate(initial, implementation, initData, approval);
+        return factory.createAccount(initial, calls, signature);
     }
 }
 

@@ -26,7 +26,7 @@ done
 # Target-specific readiness and authority checks stay out of canonical deployment.
 for unit in Bootloader BootloaderFactory; do
   check_unit "$unit" "$unit" 'IERC1822|UUPSUpgradeable|IERC165|ERC165Checker|IAccountSigner|EstimateVerifier' \
-    'proxiableUUID|authorityHash|updateNonce|initialAuthority|supportsInterface'
+    'proxiableUUID|authorityHash|initialAuthority|supportsInterface'
 done
 # Every source outside src/examples must belong to the factory's dependency tree.
 diff -u \
@@ -95,10 +95,19 @@ done
 check_unit FrameClaims FrameClaims "$module_sources|$aa|$batch|/FrameCode\.sol" '^$'
 jq -e '
   (.methodIdentifiers == {
-     "setSigner((address,bytes))":"0c5e8ffc",
-     "migrate(address,address,bytes,bytes)":"cdf39753"
+     "initialize((address,bytes))":"15ee6895",
+     "executeWithSignature(address,bytes[],bytes)":"8f1f4092",
+     "setSigner((address,bytes),bytes)":"cb0d5ee8",
+     "migrate(address,bytes)":"c3fbb6fd",
+     "signer()":"238ac933",
+     "updateNonce()":"0feca68a"
   }) and (all(.abi[]; .type != "fallback" and .type != "receive"))
 ' out/Bootloader.sol/Bootloader.json >/dev/null
+jq -e '.methodIdentifiers == {
+    "bootloader()":"f796dee6",
+    "createAccount((address,bytes),bytes[],bytes)":"51ed7080",
+    "getAddress((address,bytes))":"c81697b5"
+}' out/BootloaderFactory.sol/BootloaderFactory.json >/dev/null
 jq -e '
   .methodIdentifiers["updateSigners((address,bytes)[])"] == "fa5726a1" and
   .methodIdentifiers["updateImplementation(address,bytes)"] == "b69cbd4c"

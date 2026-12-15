@@ -14,23 +14,26 @@ contract BootloaderFactory {
 
     event AccountCreated(address indexed account, bytes32 indexed initialSignerHash);
 
-    function getAddress(Signer calldata initial) public view returns (address) {
-        bytes memory args = abi.encode(address(bootloader), abi.encodeCall(Bootloader.setSigner, initial));
-        return Create2.computeAddress(ACCOUNT_SALT, keccak256(bytes.concat(type(ERC1967Proxy).creationCode, args)));
+    function _creationCode(Signer calldata initial) private view returns (bytes memory) {
+        bytes memory args = abi.encode(address(bootloader), abi.encodeCall(Bootloader.initialize, initial));
+        return bytes.concat(type(ERC1967Proxy).creationCode, args);
     }
 
-    function createAndMigrate(
-        Signer calldata initial,
-        address implementation,
-        bytes calldata initData,
-        bytes calldata signature
-    ) external returns (address account) {
-        account = getAddress(initial);
+    function getAddress(Signer calldata initial) public view returns (address) {
+        return Create2.computeAddress(ACCOUNT_SALT, keccak256(_creationCode(initial)));
+    }
+
+    /// @notice First use is atomic. A signer-only approval leaves the proxy on Bootloader.
+    function createAccount(Signer calldata initial, bytes[] calldata calls, bytes calldata signature)
+        external
+        returns (address account)
+    {
+        bytes memory code = _creationCode(initial);
+        account = Create2.computeAddress(ACCOUNT_SALT, keccak256(code));
         require(account.code.length == 0, AccountAuth.AlreadyInitialized());
-        ERC1967Proxy proxy =
-            new ERC1967Proxy{salt: ACCOUNT_SALT}(address(bootloader), abi.encodeCall(Bootloader.setSigner, initial));
-        assert(address(proxy) == account);
-        Bootloader(account).migrate(msg.sender, implementation, initData, signature);
+        address deployed = Create2.deploy(0, ACCOUNT_SALT, code);
+        assert(deployed == account);
         emit AccountCreated(account, keccak256(abi.encode(initial)));
+        Bootloader(account).executeWithSignature(msg.sender, calls, signature);
     }
 }

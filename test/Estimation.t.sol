@@ -5,7 +5,7 @@ import {EntryPointSimulations} from "account-abstraction/core/EntryPointSimulati
 import {IEntryPointSimulations} from "account-abstraction/interfaces/IEntryPointSimulations.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Transport4337} from "../src/examples/transports/Transport4337.sol";
 import {EstimateVerifier} from "./helpers/EstimateVerifier.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
@@ -114,7 +114,7 @@ contract EstimationTest is AccountSetup {
                 IEntryPoint.FailedOpWithRevert.selector,
                 0,
                 "AA23 reverted",
-                abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, uint256(0))
+                abi.encodeWithSelector(AccountAuth.InvalidProof.selector, uint256(0))
             )
         );
         IEntryPointSimulations(EP).simulateHandleOp(probe, address(0), "");

@@ -2,10 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
-import {KEY_CONFIG_SLOT} from "../src/Constants.sol";
+import {KEY_CONFIG_SLOT, UPDATE_NONCE_SLOT} from "../src/Constants.sol";
 import {
     ACTIVATION_SLOT,
-    UPDATE_NONCE_SLOT,
     TRANSPORTS_SLOT,
     PENDING_CALLER_SLOT,
     PENDING_EXECUTION_SLOT

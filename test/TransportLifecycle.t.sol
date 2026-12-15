@@ -20,7 +20,7 @@ contract ModularLifecycleTest is FrameSetup {
         assertEq(proxy.code.length, 0);
         vm.expectCall(address(ep.senderCreator()), abi.encodeCall(ISenderCreator.createSender, first.initCode));
         vm.expectCall(address(adapter4337), abi.encodePacked(FactoryAdapter.createAccount.selector));
-        vm.expectCall(address(issuer), abi.encodePacked(issuer.createAndMigrate.selector));
+        vm.expectCall(address(issuer), abi.encodePacked(issuer.createAccount.selector));
         vm.expectCall(module4337, abi.encodePacked(IAccount.validateUserOp.selector));
         _receipt(first, true);
         assertEq(marker.hits(), 1);

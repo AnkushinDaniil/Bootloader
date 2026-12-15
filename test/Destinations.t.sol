@@ -13,7 +13,8 @@ import {EcdsaVerifier} from "lean/src/verifiers/EcdsaVerifier.sol";
 import {SimpleBunkerModeAccount} from "bunker/SimpleBunkerModeAccount.sol";
 import {BunkerAccount} from "leekt/BunkerAccount.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {ACTIVATION_SLOT, UPDATE_NONCE_SLOT} from "../src/examples/ExampleConstants.sol";
+import {UPDATE_NONCE_SLOT} from "../src/Constants.sol";
+import {ACTIVATION_SLOT} from "../src/examples/ExampleConstants.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {IAccountSigner} from "../src/examples/IAccountSigner.sol";
 import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
@@ -73,7 +74,7 @@ contract DestinationsTest is AccountSetup {
 
     function _first(address target, bytes memory setup) private {
         bytes memory approval = _approval(address(this), target, setup);
-        assertEq(issuer.createAndMigrate(_ecdsa(owner), target, setup, approval), proxy);
+        assertEq(issuer.createAccount(_ecdsa(owner), _migration(target, setup), approval), proxy);
         assertEq(_target(), target);
     }
 
@@ -89,7 +90,8 @@ contract DestinationsTest is AccountSetup {
         uint256 snapshot = vm.snapshotState();
         _first(target, setup);
         assertEq(vm.load(proxy, ACTIVATION_SLOT), bytes32(0));
-        assertEq(vm.load(proxy, UPDATE_NONCE_SLOT), bytes32(0));
+        // Bootloader consumes its signed migration even for a destination that ignores the nonce.
+        assertEq(uint256(vm.load(proxy, UPDATE_NONCE_SLOT)), 1);
         assertEq(IndependentDestination(proxy).owner(), other);
         assertTrue(vm.revertToState(snapshot));
         _switch(target, setup);
@@ -124,7 +126,7 @@ contract DestinationsTest is AccountSetup {
         bytes memory init = abi.encodeCall(IndependentDestination.redirect, nextImplementation);
         bytes memory approval = _approval(address(this), target, init);
         vm.expectRevert(AccountAuth.InvalidImplementation.selector);
-        issuer.createAndMigrate(_ecdsa(owner), target, init, approval);
+        issuer.createAccount(_ecdsa(owner), _migration(target, init), approval);
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         for (uint256 i; i < 2; ++i) {
@@ -142,7 +144,7 @@ contract DestinationsTest is AccountSetup {
         bytes memory init = abi.encodeCall(IndependentDestination.initialize, address(0));
         bytes memory approval = _approval(address(this), target, init);
         vm.expectRevert(IndependentDestination.InvalidSetup.selector);
-        issuer.createAndMigrate(_ecdsa(owner), target, init, approval);
+        issuer.createAccount(_ecdsa(owner), _migration(target, init), approval);
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         assertTrue(account.supportsInterface(type(IAccountSigner).interfaceId));
@@ -191,7 +193,8 @@ contract DestinationsTest is AccountSetup {
         (address target, bytes memory setup, address legacy) = _lean();
         bytes memory approval = _approval(address(adapter4337), target, setup);
         bytes memory initCode = abi.encodePacked(
-            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (_ecdsa(owner), target, setup, approval))
+            address(adapter4337),
+            abi.encodeCall(FactoryAdapter.createAccount, (_ecdsa(owner), _migration(target, setup), approval))
         );
         _checkLean(target, legacy, initCode);
         _checkLean(target, legacy, "");
@@ -213,7 +216,7 @@ contract DestinationsTest is AccountSetup {
         bytes memory approval = _approval(address(this), target, bad);
         vm.expectCall(address(ecdsaVerifier), abi.encodeWithSignature("isKey(bytes)", abi.encodePacked(owner)), 1);
         vm.expectRevert(Errors.FailedCall.selector);
-        issuer.createAndMigrate(_ecdsa(owner), target, bad, approval);
+        issuer.createAccount(_ecdsa(owner), _migration(target, bad), approval);
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         PackedUserOperation memory op = _update(_single(1, _code(target, setup)), _mark(), OWNER_KEY);

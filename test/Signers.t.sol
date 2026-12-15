@@ -5,6 +5,7 @@ import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC
 import {VmSafe} from "forge-std/Vm.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
+import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
@@ -21,7 +22,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes32 digest = _installationHash(address(this), initial, implementation, setup);
         bytes memory raw = _customSignature(initial.key, digest);
         vm.startStateDiffRecording();
-        address deployed = issuer.createAndMigrate(initial, implementation, setup, _pack(raw));
+        address deployed = issuer.createAccount(initial, _migration(implementation, setup), _pack(raw));
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         uint256 calls;
         for (uint256 i; i < trace.length; ++i) {
@@ -43,8 +44,9 @@ contract SignerInstallationTest is AccountSetup {
         Signer memory custom = Signer(new StandardOnly(), abi.encodePacked(owner));
         bytes memory setup = _activate(custom);
         bytes32 digest = _installationHash(address(this), custom, implementation, setup);
-        address second =
-            issuer.createAndMigrate(custom, implementation, setup, _pack(_customSignature(custom.key, digest)));
+        address second = issuer.createAccount(
+            custom, _migration(implementation, setup), _pack(_customSignature(custom.key, digest))
+        );
         assertNotEq(second, proxy);
         AccountModular customAccount = AccountModular(payable(second));
         bytes memory change = _single(1, _code(nextImplementation, ""));
@@ -65,11 +67,11 @@ contract SignerInstallationTest is AccountSetup {
         for (uint256 i; i < 4; ++i) {
             _invalidResponse(address(ecdsaVerifier), i);
             vm.expectRevert(Bootloader.InvalidSignature.selector);
-            issuer.createAndMigrate(initial, implementation, initData, approval);
+            issuer.createAccount(initial, _migration(implementation, initData), approval);
             assertEq(proxy.code.length, 0);
             vm.clearMockedCalls();
         }
-        assertEq(issuer.createAndMigrate(initial, implementation, initData, approval), proxy);
+        assertEq(issuer.createAccount(initial, _migration(implementation, initData), approval), proxy);
     }
 
     function _invalidResponse(address verifier, uint256 index) private {
@@ -90,7 +92,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
         for (uint256 i; i < 4; ++i) {
             _invalidResponse(address(next.verifier), i);
-            vm.expectRevert(abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, 0));
+            vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 0));
             account.executeWithSignature(change, DEADLINE, approval);
             assertEq(account.authorityHash(), account.initialAuthority());
             vm.clearMockedCalls();
@@ -119,7 +121,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes memory setup = _activate(initial);
         bytes memory approval = _sig(OWNER_KEY, _installationHash(address(this), initial, implementation, setup));
         vm.expectRevert(reason);
-        issuer.createAndMigrate(initial, implementation, setup, approval);
+        issuer.createAccount(initial, _migration(implementation, setup), approval);
         assertEq(predicted.code.length, 0);
     }
 
@@ -128,7 +130,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes memory setup = _activate(initial);
         bytes memory sig = _approval(address(this), implementation, setup);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAndMigrate(initial, implementation, setup, bytes.concat(sig, sig));
+        issuer.createAccount(initial, _migration(implementation, setup), bytes.concat(sig, sig));
         assertEq(proxy.code.length, 0);
     }
 
@@ -153,10 +155,12 @@ contract SignerInstallationTest is AccountSetup {
 
     function testMissingSuccessorProofUnwindsFirstUse() public {
         Signer memory initial = _ecdsa(other);
-        bytes memory initData = abi.encodeCall(AccountModular.activateWithSigner, (_ecdsa(owner), "", _one(_aa())));
-        bytes memory approval = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, initData));
-        vm.expectRevert(abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, 0));
-        issuer.createAndMigrate(initial, implementation, initData, approval);
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(Bootloader.setSigner, (_ecdsa(owner), ""));
+        calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, _setup(_one(_aa()))));
+        bytes memory approval = _sig(OTHER_KEY, _bootHash(issuer.getAddress(initial), address(this), initial, 0, calls));
+        vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 0));
+        issuer.createAccount(initial, calls, approval);
         address predicted = issuer.getAddress(initial);
         assertEq(predicted.code.length, 0);
         assertEq(vm.getNonce(predicted), 0);

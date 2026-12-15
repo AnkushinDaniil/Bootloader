@@ -8,9 +8,9 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {IAccountSigner} from "./IAccountSigner.sol";
-import {ACTIVATION_SLOT, UPDATE_NONCE_SLOT, KEY_PROOF_TYPEHASH, SIGNED_UPDATE_TYPEHASH} from "./ExampleConstants.sol";
+import {ACTIVATION_SLOT, SIGNED_UPDATE_TYPEHASH} from "./ExampleConstants.sol";
 import {AccountAuth} from "../auth/AccountAuth.sol";
-import {Signer, SignerLib} from "../auth/Signer.sol";
+import {Signer} from "../auth/Signer.sol";
 
 /// @dev Signer and implementation updates for the installed account.
 abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAccountSigner {
@@ -20,10 +20,8 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     error InvalidSignature();
     error InvalidSetup();
     error Expired();
-    error InvalidProof(uint256 index);
     error InvalidKeySet();
 
-    event SignerUpdated(uint256 indexed nonce, bytes32 indexed signerHash);
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
 
     function supportsInterface(bytes4 id) external pure returns (bool) {
@@ -34,28 +32,16 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
         return StorageSlot.getBytes32Slot(ACTIVATION_SLOT);
     }
 
-    function _nonce() internal pure returns (StorageSlot.Uint256Slot storage) {
-        return StorageSlot.getUint256Slot(UPDATE_NONCE_SLOT);
-    }
-
     function signer() external view returns (Signer memory) {
         return _signer();
     }
 
-    function updateNonce() public view returns (uint256) {
-        return _nonce().value;
-    }
-
     function authorityHash() public view returns (bytes32) {
-        return _authorityAt(ERC1967Utils.getImplementation(), updateNonce());
+        return _authorityHash(_signer());
     }
 
     function keyProofHash(bytes32 nextSigners, uint256 index) public view returns (bytes32) {
         return _keyProofAt(authorityHash(), nextSigners, index);
-    }
-
-    function _keyProofAt(bytes32 state, bytes32 nextSigners, uint256 index) private view returns (bytes32) {
-        return _typed(keccak256(abi.encode(KEY_PROOF_TYPEHASH, state, nextSigners, index)));
     }
 
     receive() external payable {}
@@ -93,7 +79,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
             require(keccak256(abi.encode(proofs)) == keccak256(suffix), InvalidUpdates());
         }
         require(proofs.length <= 1, InvalidKeySet());
-        _replace(next[0], proofs.length == 0 ? bytes("") : proofs[0], authorityHash());
+        _replace(next[0], proofs.length == 0 ? bytes("") : proofs[0]);
     }
 
     /// @notice After installation, an authenticated self-call needs no separate migration signature.
@@ -165,19 +151,5 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
         require(block.timestamp <= deadline, Expired());
         require(_valid(signedUpdateHash(execution, deadline), signatures), InvalidSignature());
         _apply(execution);
-    }
-
-    function _replace(Signer calldata next, bytes memory proof, bytes32 state) internal {
-        SignerLib.check(next);
-        bytes32 nextHash = keccak256(abi.encode(next));
-        if (nextHash == signerHash()) {
-            require(proof.length == 0, InvalidProof(0));
-        } else {
-            require(
-                proof.length != 0 && SignerLib.verify(next, _keyProofAt(state, nextHash, 0), proof), InvalidProof(0)
-            );
-        }
-        _setSigner(next);
-        emit SignerUpdated(++_nonce().value, nextHash);
     }
 }

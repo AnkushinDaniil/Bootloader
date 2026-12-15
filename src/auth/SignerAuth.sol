@@ -16,9 +16,12 @@ abstract contract TypedData {
 abstract contract SignerAuth is TypedData {
     function _signer() internal view virtual returns (Signer memory);
 
-    /// @dev Preserve the wallet wire format with exactly one length-prefixed signature.
+    /// @dev The wallet supplies exactly one length-prefixed ERC-7913 signature.
+    function _framed(bytes calldata signature) internal pure returns (bool) {
+        return signature.length >= 2 && uint16(bytes2(signature[:2])) == signature.length - 2;
+    }
+
     function _valid(bytes32 digest, bytes calldata signature) internal view returns (bool) {
-        return signature.length >= 2 && uint16(bytes2(signature[:2])) == signature.length - 2
-            && SignerLib.verify(_signer(), digest, signature[2:]);
+        return _framed(signature) && SignerLib.verify(_signer(), digest, signature[2:]);
     }
 }

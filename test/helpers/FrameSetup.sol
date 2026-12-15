@@ -137,7 +137,7 @@ abstract contract FrameSetup is AccountSetup {
         bytes memory setup = _setup(_one(_frames()));
         return abi.encodeCall(
             FactoryAdapter.createAccount,
-            (_ecdsa(owner), implementation, setup, _approval(address(adapterFrames), implementation, setup))
+            (_ecdsa(owner), _migration(implementation, setup), _approval(address(adapterFrames), implementation, setup))
         );
     }
 

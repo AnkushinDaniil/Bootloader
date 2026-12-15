@@ -5,20 +5,16 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BootloaderFactory} from "../BootloaderFactory.sol";
 import {ATOMIC_BATCH_MODE, PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORTS_SLOT} from "./ExampleConstants.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {BatchExecution} from "./BatchExecution.sol";
 import {AccountUpdates} from "./AccountUpdates.sol";
-import {Signer} from "../auth/Signer.sol";
 
 /// @notice Runtime routing for trusted transport code. Modules run by delegatecall with full proxy privileges.
 contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyGuardTransient {
     using TransientSlot for bytes32;
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
-
-    address private immutable BOOTLOADER;
 
     /// @dev executor is an external caller of execute, or zero for a selector-only module.
     struct Transport {
@@ -47,38 +43,15 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     event TransportInstalled(address indexed module, bytes4[] selectors, address indexed executor);
     event TransportRemoved(address indexed module);
 
-    constructor(BootloaderFactory factory) {
-        BOOTLOADER = address(factory.bootloader());
-    }
-
-    modifier firstUse() {
-        require(_activation().value == 0 && updateNonce() == 0, AlreadyInitialized());
+    /// @notice Migration has already installed the effective signer and advanced the shared nonce.
+    function activate(bytes32 expectedSigner, Transport[] calldata initial) external {
+        require(_activation().value == 0, AlreadyInitialized());
         require(msg.sender == address(this) && ERC1967Utils.getImplementation() == SELF, Unauthorized());
-        _;
-        ++_nonce().value;
-        _activation().value = authorityHash();
-    }
-
-    /// @notice The factory's signed setup commits to every initial module, selector and executor.
-    function activate(bytes32 expectedSigner, Transport[] calldata initial) external firstUse {
-        require(expectedSigner == signerHash(), InvalidSetup());
-        _installAll(initial);
-    }
-
-    /// @notice A successor can sign the first operation after proving possession during setup.
-    function activateWithSigner(Signer calldata next, bytes calldata proof, Transport[] calldata initial)
-        external
-        firstUse
-    {
-        // The existing first-use proof commits to the pre-installation authority.
-        _replace(next, proof, _authorityAt(BOOTLOADER, 0));
-        _installAll(initial);
-    }
-
-    function _installAll(Transport[] calldata initial) private {
+        require(updateNonce() != 0 && expectedSigner == signerHash(), InvalidSetup());
         for (uint256 i; i < initial.length; ++i) {
             _install(initial[i]);
         }
+        _activation().value = authorityHash();
     }
 
     function initialAuthority() external view returns (bytes32) {
@@ -207,10 +180,9 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     function _reserved(bytes4 s) private pure returns (bool) {
         return s == 0 || s == this.supportsInterface.selector || s == this.execute.selector
             || s == this.supportsExecutionMode.selector || s == this.activate.selector
-            || s == this.activateWithSigner.selector || s == this.initialAuthority.selector
-            || s == this.implementation.selector || s == this.installTransport.selector
-            || s == this.removeTransport.selector || s == this.transport.selector || s == this.transportFor.selector
-            || s == this.executorFor.selector || s == this.executeUpdates.selector
+            || s == this.initialAuthority.selector || s == this.implementation.selector
+            || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
+            || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
             || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signer.selector
             || s == this.signerHash.selector || s == this.authorityHash.selector || s == this.updateNonce.selector

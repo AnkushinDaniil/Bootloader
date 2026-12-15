@@ -115,7 +115,7 @@ contract ValidationPersistenceTest is ValidationSetup {
     function testInvalidProofOrChangedFollowupCannotExecute() public {
         bytes memory pair = _pair(1, _proven(other, OWNER_KEY), _code(nextImplementation, ""));
         PackedUserOperation memory op = _update(pair, _mark(), OWNER_KEY);
-        _aa23(0, abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, uint256(0)));
+        _aa23(0, abi.encodeWithSelector(AccountAuth.InvalidProof.selector, uint256(0)));
         _handle(op);
         _unchanged();
         op = _update(_upgrade(), "", OWNER_KEY);
