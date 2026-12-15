@@ -6,18 +6,27 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
+import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {BootloaderFactory} from "../BootloaderFactory.sol";
 import {
     DELEGATION_NONCE_SLOT,
     DELEGATION_TYPEHASH,
     DELEGATION_GAS_RESERVE,
+    TRANSPORT_EXECUTOR_SLOT,
     SINGLE_DEFAULT,
     SINGLE_TRY
 } from "../Constants.sol";
 import {TransportAccount} from "./TransportAccount.sol";
 
+interface ITransportRoutes {
+    function transportFor(bytes4 selector) external view returns (address);
+}
+
 /// @notice The proxy is its own ERC-7710 manager. A permission covers one exact single call or atomic batch.
 contract Account7710 is TransportAccount, ReentrancyGuardTransient {
+    using TransientSlot for bytes32;
+    using TransientSlot for TransientSlot.AddressSlot;
+
     error InvalidRedemption();
     error InsufficientOuterGas();
 
@@ -68,8 +77,12 @@ contract Account7710 is TransportAccount, ReentrancyGuardTransient {
             contexts.length != 0 && contexts.length == modes.length && modes.length == executions.length,
             InvalidRedemption()
         );
+        address implementation = ERC1967Utils.getImplementation();
         for (uint256 i; i < contexts.length; ++i) {
-            require(ERC1967Utils.getImplementation() == SELF, InvalidImplementation());
+            require(ERC1967Utils.getImplementation() == implementation, InvalidImplementation());
+            if (implementation != SELF) {
+                require(ITransportRoutes(address(this)).transportFor(msg.sig) == SELF, InvalidImplementation());
+            }
             _redeem(contexts[i], modes[i], executions[i]);
         }
     }
@@ -88,7 +101,10 @@ contract Account7710 is TransportAccount, ReentrancyGuardTransient {
 
         if (supportsExecutionMode(mode)) {
             require(updates.length == 0 && gasLimit != 0, InvalidRedemption());
+            // Route only this authenticated self-call back to the same module, even alongside Frames.
+            TRANSPORT_EXECUTOR_SLOT.asAddress().tstore(SELF);
             _call(address(this), 0, abi.encodeCall(this.execute, (mode, execution)), gasLimit, mode);
+            TRANSPORT_EXECUTOR_SLOT.asAddress().tstore(address(0));
             emit Redeemed(digest, msg.sender, address(this), true);
             return;
         }

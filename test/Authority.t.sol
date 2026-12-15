@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
-import {TransportAccount} from "../src/transports/TransportAccount.sol";
+import {TransportAccount, TransportSetup} from "../src/transports/TransportAccount.sol";
 import {Signer} from "../src/Signer.sol";
 import {AccountSetup} from "./AccountSetup.sol";
 
@@ -18,7 +18,7 @@ contract SharedAuthorityTest is AccountSetup {
         bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
 
         bytes memory proof = _raw(OWNER_KEY, _proofDigest(state, next));
-        bytes memory setup = abi.encodeCall(TransportAccount.activateWithSigner, (next, proof));
+        bytes memory setup = abi.encodeCall(TransportSetup.activateWithSigner, (next, proof));
         bytes memory approval =
             _sig(OTHER_KEY, _installationHash(address(adapter4337), initial, address(only4337), setup));
         bytes memory initCode = abi.encodePacked(

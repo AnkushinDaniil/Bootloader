@@ -101,6 +101,11 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IAuthority {
         emit ImplementationUpdated(epoch, next, keccak256(initData));
     }
 
+    /// @dev Installed implementations may add narrowly scoped, standalone updates.
+    function _standaloneUpdate(bytes4 selector) internal pure virtual returns (bool) {
+        return selector == this.updateSigners.selector || selector == this.updateImplementation.selector;
+    }
+
     /// @notice One update, or signer replacement and then an implementation change.
     function executeUpdates(uint256 nonce, bytes[] calldata calls) external onlySelf {
         require(nonce == updateNonce(), BadNonce());
@@ -108,9 +113,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IAuthority {
         require(keccak256(msg.data) == keccak256(abi.encodeCall(this.executeUpdates, (nonce, calls))), InvalidUpdates());
         bytes4 first = bytes4(calls[0]);
         if (calls.length == 1) {
-            require(
-                first == this.updateSigners.selector || first == this.updateImplementation.selector, InvalidUpdates()
-            );
+            require(_standaloneUpdate(first), InvalidUpdates());
             Address.functionCall(address(this), calls[0]);
             return;
         }

@@ -10,6 +10,14 @@ bytes32 constant ACTIVATION_SLOT = 0x1ed05c894ea5dafa629532c609e6dec9c12495fda7e
 bytes32 constant UPDATE_NONCE_SLOT = 0x3bc0c8dc13e033c2a3e066a99be3128c60723e4bfbd2388d0413afe16f1ca600;
 // bootloader.storage.DelegationNonce
 bytes32 constant DELEGATION_NONCE_SLOT = 0x0ae6b1c022a5f0f1e46c6a10565b45abe4dbe95f8e9020afbd27e1017a134000;
+// bootloader.storage.Transports
+bytes32 constant TRANSPORTS_SLOT = 0xa4908a18582b3c5476f53f0dd9b2f63152108f890a574829fa784a3a248a9000;
+
+// Transient dispatch context. Both slots are scoped to the proxy.
+// keccak256("bootloader.storage.PendingCaller")
+bytes32 constant PENDING_CALLER_SLOT = 0x92a5b44c7eb9598846770fa56674240eeac7bac8dbdc59945f9c0a49fa0e158d;
+// keccak256("bootloader.storage.TransportExecutor")
+bytes32 constant TRANSPORT_EXECUTOR_SLOT = 0x5d8e4d1fda62f2c89d26544b8d189d9b013edda4c8d568a17adc16ed9ebdee92;
 
 // CREATE2 and EIP-712
 bytes32 constant ACCOUNT_SALT = bytes32(0);

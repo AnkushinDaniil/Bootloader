@@ -6,7 +6,7 @@ import {VmSafe} from "forge-std/Vm.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {Signer, SignerLib} from "../src/Signer.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {TransportAccount} from "../src/transports/TransportAccount.sol";
+import {TransportAccount, TransportSetup} from "../src/transports/TransportAccount.sol";
 import {AccountSetup} from "./AccountSetup.sol";
 import {StandardOnly} from "./StandardOnly.sol";
 
@@ -153,7 +153,7 @@ contract SignerInstallationTest is AccountSetup {
 
     function testMissingSuccessorProofUnwindsFirstUse() public {
         Signer memory initial = _ecdsa(other);
-        bytes memory initData = abi.encodeCall(TransportAccount.activateWithSigner, (_ecdsa(owner), ""));
+        bytes memory initData = abi.encodeCall(TransportSetup.activateWithSigner, (_ecdsa(owner), ""));
         bytes memory approval = _sig(OTHER_KEY, _installationHash(address(this), initial, address(dual), initData));
         vm.expectRevert(abi.encodeWithSelector(AccountUpdates.InvalidProof.selector, 0));
         issuer.createAndMigrate(initial, address(dual), initData, approval);

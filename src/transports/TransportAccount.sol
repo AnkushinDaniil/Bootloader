@@ -8,17 +8,9 @@ import {Signer} from "../Signer.sol";
 import {BootloaderFactory} from "../BootloaderFactory.sol";
 import {AccountUpdates} from "../AccountUpdates.sol";
 
-/// @dev All receivers share first-use setup and atomic batches. Each transport must authorize the caller.
-abstract contract TransportAccount is AccountUpdates, IERC7821 {
+/// @dev Shared by fixed implementations and the runtime transport router.
+abstract contract TransportSetup is AccountUpdates, IERC7821 {
     address private immutable FACTORY;
-
-    struct Call {
-        address target;
-        uint256 value;
-        bytes data;
-    }
-
-    error InvalidApplication();
 
     constructor(BootloaderFactory factory) {
         FACTORY = address(factory);
@@ -43,13 +35,26 @@ abstract contract TransportAccount is AccountUpdates, IERC7821 {
         return _activation().value;
     }
 
-    function _authorizeExecution() internal view virtual;
-
-    function _afterExecution() internal virtual {}
-
     function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
         return mode == ATOMIC_BATCH_MODE;
     }
+}
+
+/// @dev Each transport must authorize the caller, including when installed as a module.
+abstract contract TransportAccount is TransportSetup {
+    struct Call {
+        address target;
+        uint256 value;
+        bytes data;
+    }
+
+    error InvalidApplication();
+
+    constructor(BootloaderFactory factory) TransportSetup(factory) {}
+
+    function _authorizeExecution() internal view virtual;
+
+    function _afterExecution() internal virtual {}
 
     function execute(bytes32, bytes calldata) external payable {
         _authorizeExecution();

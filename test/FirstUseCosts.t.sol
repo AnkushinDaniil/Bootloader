@@ -8,9 +8,11 @@ import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {Signer} from "../src/Signer.sol";
 import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
+import {AccountModular} from "../src/transports/AccountModular.sol";
+import {TransportConfigs} from "../examples/TransportConfigs.sol";
 import {AccountSetup} from "./AccountSetup.sol";
 
-/// @dev Two independent cold first uses. Measure the outer transaction separately from EntryPoint's accounting.
+/// @dev Compare cold first uses. Measure the outer transaction separately from EntryPoint's accounting.
 contract FirstUseCosts is AccountSetup {
     using RLP for RLP.Encoder;
 
@@ -25,11 +27,19 @@ contract FirstUseCosts is AccountSetup {
     }
 
     function testECDSA() public {
-        _measure(false);
+        _measure(false, false);
     }
 
     function testLeanSphincs() public {
-        _measure(true);
+        _measure(true, false);
+    }
+
+    function testModularECDSA() public {
+        _measure(false, true);
+    }
+
+    function testModularLeanSphincs() public {
+        _measure(true, true);
     }
 
     function _sign(LeanSphincsSigner.Key memory key, bytes32 digest) private pure returns (bytes memory) {
@@ -37,7 +47,7 @@ contract FirstUseCosts is AccountSetup {
         return _pack(LeanSphincsSigner.sign(key, digest, 0));
     }
 
-    function _measure(bool pq) private {
+    function _measure(bool pq, bool modular) private {
         LeanSphincsSigner.Key memory key;
         Signer memory initial;
         if (pq) {
@@ -48,20 +58,28 @@ contract FirstUseCosts is AccountSetup {
         }
 
         address sender = issuer.getAddress(initial);
+        address receiver = address(only4337);
         bytes memory setup = _activate(initial);
-        bytes memory signature = _sign(key, _installationHash(address(adapter4337), initial, address(only4337), setup));
+        if (modular) {
+            receiver = _deploy("AccountModular.sol:AccountModular", abi.encode(issuer));
+            AccountModular.Transport[] memory configs = new AccountModular.Transport[](1);
+            configs[0] = TransportConfigs.erc4337(address(only4337));
+            setup = abi.encodeCall(AccountModular.activateWithTransports, (keccak256(abi.encode(initial)), configs));
+        }
+        bytes memory signature = _sign(key, _installationHash(address(adapter4337), initial, receiver, setup));
         assertEq(signature.length, pq ? 5648 : 67);
         bytes memory init = abi.encodePacked(
-            address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), setup, signature))
+            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (initial, receiver, setup, signature))
         );
         vm.deal(sender, 5 ether);
         PackedUserOperation memory op = _op(sender, init, _mark());
         if (pq) {
             op.accountGasLimits = bytes32((uint256(2_000_000) << 128) | 180_000);
             op.preVerificationGas = 250_000;
+        } else if (modular) {
+            op.accountGasLimits = bytes32((uint256(1_200_000) << 128) | 180_000);
         }
-        bytes32 state = keccak256(abi.encode(address(only4337), uint256(1), initial));
+        bytes32 state = keccak256(abi.encode(receiver, uint256(1), initial));
         op.signature = _sign(key, _executionHash(op, state));
         assertEq(op.signature.length, pq ? 5648 : 67);
         assertEq(sender.code.length, 0);

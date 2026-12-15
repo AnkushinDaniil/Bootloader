@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check transitive compilation inputs, inherited methods and the absence of a fallback.
+# Check transitive compilation inputs, inherited methods and the Bootloader's exact ABI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 forge build --offline -q
@@ -16,20 +16,30 @@ batch='ERC7821|BatchExecutionLib'
 schemes='SlotDerivation\.sol|src/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
 methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signers\('
 delegation='redeemDelegations|delegationNonce|delegationHash|supportsDelegationMode'
-transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executionHash|supportsExecutionMode|$delegation|isValidSignature|executeWithAction"
+management='installTransport|removeTransport|activateWithTransports|transportFor|executorFor'
+transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
   check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/(transports/|AccountUpdates)|ERC7710" "$methods|$transport_methods"
 done
 check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods"
-check_unit TransportAccount TransportAccount "$frames|$aa|$schemes|Account4337|Account7710" "$frames|$methods|$delegation|entryPoint|validateUserOp"
-for receiver in Account4337 Account7710 AccountFrames AccountDual; do
+check_unit TransportAccount TransportAccount "$frames|$aa|$schemes|Account4337|Account7710" "$frames|$methods|$delegation|$management|entryPoint|validateUserOp"
+check_unit AccountModular AccountModular "$frames|$aa|$schemes|Account4337|Account7710|AccountDual|TransportConfigs" "$frames|$methods|$delegation|entryPoint|validateUserOp|isValidSignature"
+for receiver in Account4337 Account7710 AccountFrames AccountDual AccountModular; do
   jq -e '
     .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
     .methodIdentifiers["supportsExecutionMode(bytes32)"] == "d03c7914"
   ' "out/$receiver.sol/$receiver.json" >/dev/null
 done
+# An installed route must never be shadowed by a native function on the router.
+reserved=$(sed -n '/function _reserved(/,/^    }/p' src/transports/AccountModular.sol)
+while read -r method; do
+  [[ "$reserved" == *"this.$method.selector"* ]] || {
+    echo "Missing reserved router selector for $method" >&2
+    exit 1
+  }
+done < <(jq -r '.abi[] | select(.type == "function") | .name' out/AccountModular.sol/AccountModular.json)
 check_unit Account4337 Account4337 "$frames|$schemes|Account7710" "$frames|$methods|$delegation"
 check_unit Account7710 Account7710 "$frames|$aa|$schemes|Account4337" "$frames|$methods|validateUserOp|entryPoint|isValidSignature"
 check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch" "$frames|$methods"

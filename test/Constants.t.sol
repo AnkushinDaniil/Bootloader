@@ -7,6 +7,9 @@ import {
     ACTIVATION_SLOT,
     UPDATE_NONCE_SLOT,
     DELEGATION_NONCE_SLOT,
+    TRANSPORTS_SLOT,
+    PENDING_CALLER_SLOT,
+    TRANSPORT_EXECUTOR_SLOT,
     PENDING_EXECUTION_SLOT
 } from "../src/Constants.sol";
 import {AccountSetup} from "./AccountSetup.sol";
@@ -17,6 +20,9 @@ contract ConstantsTest is AccountSetup {
         assertEq(ACTIVATION_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.Activation"));
         assertEq(UPDATE_NONCE_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.UpdateNonce"));
         assertEq(DELEGATION_NONCE_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.DelegationNonce"));
+        assertEq(TRANSPORTS_SLOT, SlotDerivation.erc7201Slot("bootloader.storage.Transports"));
+        assertEq(PENDING_CALLER_SLOT, keccak256("bootloader.storage.PendingCaller"));
+        assertEq(TRANSPORT_EXECUTOR_SLOT, keccak256("bootloader.storage.TransportExecutor"));
         assertEq(PENDING_EXECUTION_SLOT, keccak256("bootloader.storage.PendingExecution"));
     }
 

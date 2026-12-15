@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {BootloaderFactory} from "../BootloaderFactory.sol";
+import {PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORT_EXECUTOR_SLOT, TRANSPORTS_SLOT} from "../Constants.sol";
+import {TransportSetup} from "./TransportAccount.sol";
+
+/// @notice Runtime routing for trusted transport code. Modules run by delegatecall with full proxy privileges.
+contract AccountModular is TransportSetup, ReentrancyGuardTransient {
+    using TransientSlot for bytes32;
+    using TransientSlot for TransientSlot.Bytes32Slot;
+    using TransientSlot for TransientSlot.AddressSlot;
+
+    /// @dev executor is the caller of execute, or zero for a module with no direct execute route.
+    struct Transport {
+        address module;
+        bytes32 codeHash;
+        bytes4[] selectors;
+        address executor;
+    }
+
+    /// @custom:storage-location erc7201:bootloader.storage.Transports
+    struct Routes {
+        mapping(address => Transport) installed;
+        mapping(bytes4 => address) selector;
+        mapping(address => address) executor;
+    }
+
+    error InvalidTransport();
+    error SelectorUnavailable(bytes4 selector);
+    error ExecutorUnavailable(address caller);
+    error PendingExecution();
+
+    event TransportInstalled(address indexed module, bytes32 codeHash, bytes4[] selectors, address indexed executor);
+    event TransportRemoved(address indexed module);
+
+    constructor(BootloaderFactory factory) TransportSetup(factory) {}
+
+    function _routes() private pure returns (Routes storage routes) {
+        assembly ("memory-safe") { routes.slot := TRANSPORTS_SLOT }
+    }
+
+    function transport(address module) external view returns (Transport memory) {
+        return _routes().installed[module];
+    }
+
+    function transportFor(bytes4 selector) external view returns (address) {
+        return _routes().selector[selector];
+    }
+
+    function executorFor(address caller) external view returns (address) {
+        return _routes().executor[caller];
+    }
+
+    /// @notice The factory's signed setup commits to every initial module, selector and executor.
+    function activateWithTransports(bytes32 expectedSigner, Transport[] calldata initial) external firstUse {
+        require(expectedSigner == signerHash() && initial.length != 0, InvalidSetup());
+        for (uint256 i; i < initial.length; ++i) {
+            _install(initial[i]);
+        }
+    }
+
+    function _standaloneUpdate(bytes4 selector) internal pure override returns (bool) {
+        return selector == this.installTransport.selector || selector == this.removeTransport.selector
+            || super._standaloneUpdate(selector);
+    }
+
+    function installTransport(Transport calldata config) external onlySelf {
+        require(keccak256(msg.data) == keccak256(abi.encodeCall(this.installTransport, config)), InvalidUpdates());
+        _install(config);
+        ++_nonce().value;
+    }
+
+    function _install(Transport calldata config) private {
+        Routes storage routes = _routes();
+        address module = config.module;
+        require(
+            module != address(this) && module != SELF && module.code.length != 0 && module.codehash == config.codeHash
+                && routes.installed[module].module == address(0)
+                && (config.selectors.length != 0 || config.executor != address(0)),
+            InvalidTransport()
+        );
+        for (uint256 i; i < config.selectors.length; ++i) {
+            bytes4 selector = config.selectors[i];
+            require(!_reserved(selector) && routes.selector[selector] == address(0), SelectorUnavailable(selector));
+            routes.selector[selector] = module;
+        }
+        if (config.executor != address(0)) {
+            require(routes.executor[config.executor] == address(0), ExecutorUnavailable(config.executor));
+            routes.executor[config.executor] = module;
+        }
+        routes.installed[module] = config;
+        emit TransportInstalled(module, config.codeHash, config.selectors, config.executor);
+    }
+
+    /// @notice Remove using stored metadata, even if the module disappeared or its code changed.
+    function removeTransport(address module) external onlySelf {
+        Routes storage routes = _routes();
+        Transport storage config = routes.installed[module];
+        require(msg.data.length == 36 && module != address(0) && config.module == module, InvalidTransport());
+        for (uint256 i; i < config.selectors.length; ++i) {
+            delete routes.selector[config.selectors[i]];
+        }
+        if (config.executor != address(0)) delete routes.executor[config.executor];
+        delete routes.installed[module];
+        ++_nonce().value;
+        emit TransportRemoved(module);
+    }
+
+    function _idle() internal view override nonReentrantView {
+        require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
+    }
+
+    /// @dev Select the implementation of TransportAccount.execute. It must still authenticate msg.sender.
+    function execute(bytes32, bytes calldata) external payable {
+        address module = TRANSPORT_EXECUTOR_SLOT.asAddress().tload();
+        if (module != address(0)) {
+            require(msg.sender == address(this) && _reentrancyGuardEntered(), Unauthorized());
+        } else {
+            require(!_reentrancyGuardEntered(), Unauthorized());
+            if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
+                require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
+            }
+            module = _routes().executor[msg.sender];
+            require(module != address(0), Unauthorized());
+        }
+        _dispatch(module);
+    }
+
+    fallback(bytes calldata) external payable returns (bytes memory result) {
+        _idle();
+        Routes storage routes = _routes();
+        address module = routes.selector[msg.sig];
+        require(module != address(0), SelectorUnavailable(msg.sig));
+        result = _dispatch(module);
+        // A validation-time change must leave an executor for the very same pending operation.
+        if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0 && ERC1967Utils.getImplementation() == SELF) {
+            require(routes.executor[msg.sender] == module && routes.selector[msg.sig] == module, InvalidTransport());
+        }
+    }
+
+    function _dispatch(address module) private returns (bytes memory) {
+        bytes32 expected = _routes().installed[module].codeHash;
+        require(expected != 0 && module.codehash == expected, InvalidTransport());
+        return Address.functionDelegateCall(module, msg.data);
+    }
+
+    /// @dev Solidity handles these selectors before fallback. Reject misleading registrations.
+    function _reserved(bytes4 s) private pure returns (bool) {
+        return s == 0 || s == this.execute.selector || s == this.supportsExecutionMode.selector
+            || s == this.activate.selector || s == this.activateWithSigner.selector
+            || s == this.initialAuthority.selector || s == this.activateWithTransports.selector
+            || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
+            || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
+            || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
+            || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signer.selector
+            || s == this.signerHash.selector || s == this.authorityHash.selector || s == this.updateNonce.selector
+            || s == this.keyProofHash.selector || s == this.signedUpdateHash.selector
+            || s == this.proxiableUUID.selector;
+    }
+}

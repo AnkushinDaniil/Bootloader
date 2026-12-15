@@ -15,7 +15,7 @@ import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {AccountUpdates} from "../src/AccountUpdates.sol";
 import {FrameCode} from "./fixtures/FrameCode.sol";
-import {TransportAccount} from "../src/transports/TransportAccount.sol";
+import {TransportAccount, TransportSetup} from "../src/transports/TransportAccount.sol";
 import {Account4337} from "../src/transports/Account4337.sol";
 import {FrameClaims} from "../src/transports/frames/FrameClaims.sol";
 import {AccountFrames} from "../src/transports/AccountFrames.sol";
@@ -205,7 +205,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _activate(Signer memory installed) internal pure returns (bytes memory) {
-        return abi.encodeCall(TransportAccount.activate, keccak256(abi.encode(installed)));
+        return abi.encodeCall(TransportSetup.activate, keccak256(abi.encode(installed)));
     }
 
     function _installationHash(address route, Signer memory initial, address target, bytes memory initData)

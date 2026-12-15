@@ -11,6 +11,7 @@ import {
     VALIDATION_TYPEHASH,
     EXECUTION_TYPEHASH,
     ATOMIC_BATCH_MODE,
+    PENDING_CALLER_SLOT,
     PENDING_EXECUTION_SLOT
 } from "../Constants.sol";
 import {BootloaderFactory} from "../BootloaderFactory.sol";
@@ -19,7 +20,7 @@ import {TransportAccount} from "./TransportAccount.sol";
 /// @notice EntryPoint v0.9. Updates commit in validation. Only the application reaches execute.
 contract Account4337 is TransportAccount, IAccount {
     using TransientSlot for TransientSlot.Bytes32Slot;
-
+    using TransientSlot for TransientSlot.AddressSlot;
     using TransientSlot for bytes32;
 
     error PendingExecution();
@@ -83,6 +84,7 @@ contract Account4337 is TransportAccount, IAccount {
         }
         _checkedBatch(op.callData);
         // Bind the capability to the implementation that will actually receive EntryPoint's call.
+        PENDING_CALLER_SLOT.asAddress().tstore(msg.sender);
         PENDING_EXECUTION_SLOT.asBytes32()
             .tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(op.callData))));
         return 0;
@@ -91,14 +93,15 @@ contract Account4337 is TransportAccount, IAccount {
     function _authorizeExecution() internal view virtual override {
         require(msg.sender == ENTRY_POINT_V09, Unauthorized());
         bytes32 hash = entryPoint().getCurrentUserOpHash();
-        require(
-            hash != 0
-                && PENDING_EXECUTION_SLOT.asBytes32().tload() == keccak256(abi.encode(SELF, hash, keccak256(msg.data))),
-            Unauthorized()
-        );
+        // When installed as a transport, SELF is the module and the implementation is the router.
+        bytes32 expected = keccak256(abi.encode(ERC1967Utils.getImplementation(), hash, keccak256(msg.data)));
+        require(hash != 0 && PENDING_EXECUTION_SLOT.asBytes32().tload() == expected, Unauthorized());
     }
 
     function _afterExecution() internal override {
-        if (msg.sender == ENTRY_POINT_V09) PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
+        if (msg.sender == ENTRY_POINT_V09) {
+            PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
+            PENDING_CALLER_SLOT.asAddress().tstore(address(0));
+        }
     }
 }

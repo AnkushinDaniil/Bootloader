@@ -74,7 +74,7 @@ contract Account7710Test is AccountSetup {
 
     function testIndependentWalletPermissionAndReplay() public {
         assertEq(EP.code.length, 0);
-        assertEq(implementation, 0xCffE418348b9739bd9d5eea1c47C1EfE1860cD69);
+        assertEq(implementation, 0x5CA8D50543CCAa22F4AF57bc175d3eb222c2e98D);
         assertEq(proxy, issuer.getAddress(_ecdsa(owner)));
         assertEq(Account7710.redeemDelegations.selector, bytes4(0xcef6d209));
         assertTrue(manager.supportsDelegationMode(SINGLE));
