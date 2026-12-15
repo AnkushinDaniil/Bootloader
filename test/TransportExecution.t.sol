@@ -4,9 +4,9 @@ pragma solidity ^0.8.28;
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {Transport} from "../src/transports/Transport.sol";
-import {AccountModular} from "../src/AccountModular.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {BatchExecution} from "../src/examples/BatchExecution.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
 import {Marker} from "./helpers/AccountSetup.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
@@ -18,10 +18,39 @@ contract TransportExecutionTest is FrameSetup {
         assertEq(reason, abi.encodeWithSelector(AccountUpdates.Unauthorized.selector));
     }
 
+    function testSelfExecutionDoesNotDependOnAnInstalledTransport() public {
+        _direct();
+        _rejectCaller(owner);
+        _selfBatch(1);
+        _manage(_install(_aa()));
+        _selfBatch(2);
+        _manage(_install(_frames()));
+        assertEq(account.transport(moduleFrames).executor, address(0));
+        _selfBatch(3);
+        _manage(_remove(moduleFrames));
+        _selfBatch(4);
+        _manage(_remove(module4337));
+        _selfBatch(5);
+        _rejectCaller(EP);
+        _rejectCaller(owner);
+    }
+
+    function _selfBatch(uint256 expected) private {
+        bytes32 authority = account.authorityHash();
+        assertEq(account.executorFor(proxy), address(0));
+        bytes memory call = _mark();
+        vm.prank(proxy);
+        (bool ok,) = proxy.call(call);
+        assertTrue(ok);
+        assertEq(marker.hits(), expected);
+        assertEq(marker.lastCaller(), proxy);
+        assertEq(account.authorityHash(), authority);
+    }
+
     function testSharedSelectorDoesNotGrantCallerAccess() public {
         _direct(_aa());
         _rejectCaller(owner);
-        _rejectCaller(proxy);
+        _rejectCaller(module4337);
         _rejectCaller(EP);
         _manage(_install(_frames()));
         _rejectCaller(owner);
@@ -58,8 +87,8 @@ contract TransportExecutionTest is FrameSetup {
         assertEq(reason, abi.encodeWithSelector(AccountModular.PendingExecution.selector));
     }
 
-    function testFramesRejectsUnsupportedModesAndNoncanonicalBatches() public {
-        _direct(_frames());
+    function testSelfRejectsUnsupportedModesAndNoncanonicalBatches() public {
+        _direct();
         assertTrue(account.supportsExecutionMode(BASIC));
         bytes32 opData = hex"01000000000078210001";
         bytes32 nested = hex"01000000000078210002";
@@ -85,7 +114,7 @@ contract TransportExecutionTest is FrameSetup {
         vm.prank(proxy);
         (bool ok, bytes memory reason) = proxy.call(batch);
         assertFalse(ok);
-        assertEq(reason, abi.encodeWithSelector(Transport.InvalidApplication.selector));
+        assertEq(reason, abi.encodeWithSelector(BatchExecution.InvalidApplication.selector));
     }
 
     function testFramesRevertsWholeBatchAndKeepsProtocolNonce() public {

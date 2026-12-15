@@ -5,19 +5,21 @@ import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {DelegationManager} from "../src/transports/DelegationManager.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {DelegationManager} from "../src/examples/transports/DelegationManager.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {AccountModular} from "../src/AccountModular.sol";
-import {Transport} from "../src/transports/Transport.sol";
-import {Transport4337} from "../src/transports/Transport4337.sol";
-import {Transport7710} from "../src/transports/Transport7710.sol";
-import {TransportFrames} from "../src/transports/frames/TransportFrames.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
+import {BatchExecution} from "../src/examples/BatchExecution.sol";
+import {Transport} from "../src/examples/transports/Transport.sol";
+import {BatchTransport} from "../src/examples/transports/BatchTransport.sol";
+import {Transport4337} from "../src/examples/transports/Transport4337.sol";
+import {Transport7710} from "../src/examples/transports/Transport7710.sol";
+import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 /// @dev An independent transport. The installing owner explicitly authorizes a second caller for batches.
-contract CustomTransport is Transport {
+contract CustomTransport is BatchTransport {
     address private immutable CALLER;
 
     constructor(address caller) {
@@ -26,6 +28,11 @@ contract CustomTransport is Transport {
 
     function context() external view returns (address, address, bytes32) {
         return (address(this), msg.sender, keccak256(abi.encode(_signer())));
+    }
+
+    function executeAsSelf(bytes32 mode, bytes calldata execution) external onlyDelegateCall {
+        _authorizeExecution();
+        IERC7821(address(this)).execute(mode, execution);
     }
 
     function _authorizeExecution() internal view override {
@@ -120,6 +127,29 @@ contract ModularPermissionsTest is ModularSetup {
         assertEq(marker.hits(), 1);
     }
 
+    function testSelectorOnlyTransportCanCallNativeExecute() public {
+        AccountModular.Transport memory config = _custom(other);
+        config.selectors[0] = CustomTransport.executeAsSelf.selector;
+        config.executor = address(0);
+        _manage(_install(config));
+        assertEq(account.executorFor(other), address(0));
+        assertEq(account.executorFor(proxy), address(0));
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
+        bytes memory batch = abi.encode(calls);
+        vm.prank(other);
+        vm.expectRevert(AccountUpdates.Unauthorized.selector);
+        account.execute(BASIC, batch);
+        vm.expectRevert(Transport.Unauthorized.selector);
+        CustomTransport(proxy).executeAsSelf(BASIC, batch);
+        vm.expectCall(proxy, abi.encodeCall(IERC7821.execute, (BASIC, batch)), 1);
+        vm.prank(other);
+        CustomTransport(proxy).executeAsSelf(BASIC, batch);
+        assertEq(marker.hits(), 1);
+        assertEq(marker.lastCaller(), proxy);
+        _assertState(2);
+    }
+
     function testExecutorOnlyModuleHasNoSelectorRouteAndCanBeRemoved() public {
         AccountModular.Transport memory config = _custom(other);
         config.selectors = new bytes4[](0);
@@ -183,6 +213,9 @@ contract ModularPermissionsTest is ModularSetup {
             _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[0])
         );
         config.selectors[1] = bytes4(0x01234567);
+        config.executor = proxy;
+        _reject(_install(config), abi.encodeWithSelector(AccountModular.ExecutorUnavailable.selector, proxy));
+        assertEq(account.executorFor(proxy), address(0));
         config.executor = EP;
         _reject(_install(config), abi.encodeWithSelector(AccountModular.ExecutorUnavailable.selector, EP));
         _reject(_install(_aa()), abi.encodeWithSelector(AccountModular.InvalidTransport.selector));
@@ -232,7 +265,7 @@ contract ModularValidationTest is ModularSetup {
         vm.expectCall(address(marker), fail, 1);
         _receipt(_update(_single(1, _install(_frames())), _app(fail), OWNER_KEY), false);
         _assertState(2);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         assertEq(ep.getNonce(proxy, 0), 1);
     }
 
@@ -298,7 +331,7 @@ contract ModularValidationTest is ModularSetup {
     function testRemovingValidatingRouteRequiresEmptyApplication() public {
         bytes memory removal = _single(1, _remove(module4337));
         PackedUserOperation memory bad = _update(removal, _mark(), OWNER_KEY);
-        bytes memory reason = abi.encodeWithSelector(Transport.InvalidApplication.selector);
+        bytes memory reason = abi.encodeWithSelector(BatchExecution.InvalidApplication.selector);
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOpWithRevert.selector, 0, "AA23 reverted", reason));
         _handle(bad);
         _assertState(1);
@@ -341,7 +374,7 @@ contract ModularValidationTest is ModularSetup {
         second.signature = _sig(OWNER_KEY, _executionHash(second, installed));
         _bundle(first, second);
         _assertState(2);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         assertEq(ep.getNonce(proxy, 0), 2);
         assertEq(marker.hits(), 1);
     }
@@ -378,12 +411,12 @@ contract ModularIntegrationTest is ModularSetup {
         _installInitial(configs);
         assertEq(account.executorFor(address(manager)), module7710);
         assertEq(account.executorFor(EP), module4337);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         Execution[] memory calls = new Execution[](1);
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         _receipt(_ordinary(), true);
         vm.expectCall(module7710, abi.encodePacked(IERC7821.execute.selector), 1);
-        vm.expectCall(moduleFrames, abi.encodePacked(IERC7821.execute.selector), 1);
+        vm.expectCall(moduleFrames, abi.encodePacked(IERC7821.execute.selector), 0);
         _redeem(BASIC, abi.encode(calls), 200_000);
         _sender(_mark());
         assertEq(marker.hits(), 3);
@@ -394,10 +427,13 @@ contract ModularIntegrationTest is ModularSetup {
         bytes memory removal = _single(1, _remove(moduleFrames));
         _redeem(bytes32(0), abi.encodePacked(proxy, uint256(0), removal), 0);
         assertEq(account.executorFor(proxy), address(0));
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), address(0));
         _assertState(2);
         vm.prank(proxy);
-        vm.expectRevert(AccountUpdates.Unauthorized.selector);
         account.execute(BASIC, abi.encode(calls));
+        assertEq(marker.hits(), 4);
+        assertEq(marker.lastCaller(), proxy);
+        assertEq(manager.delegationNonce(proxy), 2);
 
         _manage(_remove(module7710));
         _assertState(3);
@@ -473,12 +509,12 @@ contract ModularIntegrationTest is ModularSetup {
         _receipt(_update(_single(1, _code(nextImplementation, "")), _mark(), OWNER_KEY), true);
         assertEq(_target(), nextImplementation);
         assertEq(account.executorFor(EP), module4337);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         _sender(_mark());
         _sender(_remove(module4337));
         assertEq(account.updateNonce(), 3);
         assertEq(account.transportFor(IAccount.validateUserOp.selector), address(0));
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         assertEq(marker.hits(), 2);
     }
 
@@ -512,8 +548,8 @@ contract ModularIntegrationTest is ModularSetup {
         TransportFrames(moduleFrames).verifyFrame(bytes32(0));
         vm.expectRevert(Transport.Unauthorized.selector);
         Transport7710(module7710).executeFromExecutor(BASIC, "");
-        vm.prank(moduleFrames);
+        vm.prank(EP);
         vm.expectRevert(Transport.Unauthorized.selector);
-        TransportFrames(moduleFrames).execute(BASIC, "");
+        Transport4337(module4337).execute(BASIC, "");
     }
 }

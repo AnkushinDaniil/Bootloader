@@ -20,9 +20,10 @@ port=$(sed -n 's/^Listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$work/node.log")
 url="http://127.0.0.1:$port"
 anvil_rpc() { cast rpc --rpc-url "$url" "$@"; }
 relay=$(anvil_rpc eth_accounts | jq -r '.[0]')
-ep=$(jq -r .entryPoint examples/vectors.json)
-deterministic=$(jq -r .deployer examples/vectors.json)
-zero=$(jq -r .salt examples/vectors.json)
+vectors=src/examples/vectors.json
+ep=$(jq -r .entryPoint "$vectors")
+deterministic=$(jq -r .deployer "$vectors")
+zero=$(jq -r .salt "$vectors")
 # Run a constructor or deterministic deployment, returning its raw output.
 install_code() {
   local call output hash
@@ -43,20 +44,20 @@ anvil_rpc anvil_setNonce "$ep" 0x1 >/dev/null
 anvil_rpc anvil_setCode "$ep" "$(jq -r .bytecode.object out/EntryPoint.sol/EntryPoint.json)" >/dev/null
 anvil_rpc anvil_setCode "$ep" "$(install_code "$ep" 0x)" >/dev/null
 creator=$(cast call --rpc-url "$url" "$ep" 'senderCreator()(address)')
-[[ "$creator" == "$(jq -r .senderCreator examples/vectors.json)" ]]
+[[ "$creator" == "$(jq -r .senderCreator "$vectors")" ]]
 # Verifiers are independently deployed. No application supplies them to the canonical factory constructor.
 secp=$(deploy_deterministic Verifiers Secp256k1Verifier)
 sphincs=$(deploy_deterministic Verifiers SphincsVerifier)
-[[ "$(cast to-checksum "$secp")" == "$(jq -r .ecdsa examples/vectors.json)" ]]
-[[ "$(cast to-checksum "$sphincs")" == "$(jq -r .sphincs examples/vectors.json)" ]]
+[[ "$(cast to-checksum "$secp")" == "$(jq -r .ecdsa "$vectors")" ]]
+[[ "$(cast to-checksum "$sphincs")" == "$(jq -r .sphincs "$vectors")" ]]
 issuer=$(deploy_deterministic BootloaderFactory BootloaderFactory)
-[[ "$(cast to-checksum "$issuer")" == "$(jq -r .factory examples/vectors.json)" ]]
+[[ "$(cast to-checksum "$issuer")" == "$(jq -r .factory "$vectors")" ]]
 core=$(cast call --rpc-url "$url" "$issuer" 'bootloader()(address)')
-[[ "$core" == "$(jq -r .bootloader examples/vectors.json)" ]]
+[[ "$core" == "$(jq -r .bootloader "$vectors")" ]]
 transport=$(deploy_deterministic Transport4337 Transport4337)
 modular=$(deploy_deterministic AccountModular AccountModular "$(cast abi-encode 'f(address)' "$issuer")")
-[[ "$(cast to-checksum "$transport")" == "$(jq -r .transport4337 examples/vectors.json)" ]]
-[[ "$(cast to-checksum "$modular")" == "$(jq -r .modular examples/vectors.json)" ]]
+[[ "$(cast to-checksum "$transport")" == "$(jq -r .transport4337 "$vectors")" ]]
+[[ "$(cast to-checksum "$modular")" == "$(jq -r .modular "$vectors")" ]]
 deploy_deterministic FactoryAdapters Factory4337 "$(cast abi-encode 'f(address,address)' "$issuer" "$creator")" >/dev/null
 
 topic=$(cast keccak 'UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)')

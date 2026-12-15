@@ -7,8 +7,9 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {Bootloader} from "../src/Bootloader.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
+import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 contract DeploymentTest is AccountSetup {
@@ -21,11 +22,11 @@ contract DeploymentTest is AccountSetup {
     }
 
     function testDeterministicDeploymentVectors() public view {
-        // Independently computed with ethers for examples/vectors.json.
+        // Independently computed with ethers for src/examples/vectors.json.
         assertEq(address(issuer), 0x125542Ddcc3dA94Bf59D76cf1184A12F50616cFb);
-        assertEq(implementation, 0xB1E6Bf5aDf23489ce81E5ef9264dF9d0F1F5b4E1);
+        assertEq(implementation, 0x34d25B27686C3df54F21585628462c59e18B82e2);
         assertEq(module4337, 0xA43C8F82707fE7284ea8d504112ecda20A34Aeaf);
-        assertEq(moduleFrames, 0x65340247CCFD5b4d350d7f09928ab0b127aCd84C);
+        assertEq(moduleFrames, 0x29475AAAe0bfEf6b05b26D48Cdafa63F03105F48);
         assertEq(address(claims), 0xA67c9E6074dCBa2064138E7F0fA954B5De0A1BFd);
         assertEq(address(core), 0x7125Ba47975E096DD794582AD375598d95bF58E8);
         assertEq(address(ecdsaVerifier), 0x2d2ABc8a36110D6fF80C1574143A31350F831e73);
@@ -167,7 +168,7 @@ contract DeploymentTest is AccountSetup {
         vm.etch(address(core), "");
         _receipt(_update(_single(1, _code(nextImplementation, "")), "", OWNER_KEY), true);
         _manage(_install(_frames()));
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         assertEq(_target(), nextImplementation);
         assertEq(account.updateNonce(), 3);
     }

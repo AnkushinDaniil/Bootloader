@@ -3,11 +3,11 @@ pragma solidity ^0.8.28;
 
 import {ERC7579Utils} from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {ATOMIC_BATCH_MODE, SINGLE_DEFAULT, SINGLE_HEADER_SIZE} from "../Constants.sol";
-import {Transport} from "./Transport.sol";
+import {ATOMIC_BATCH_MODE, SINGLE_DEFAULT, SINGLE_HEADER_SIZE} from "../ExampleConstants.sol";
+import {BatchTransport} from "./BatchTransport.sol";
 
 /// @notice Account callbacks for an external, owner-selected delegation manager.
-contract Transport7710 is Transport, ReentrancyGuardTransient {
+contract Transport7710 is BatchTransport, ReentrancyGuardTransient {
     function _authorizeExecution() internal view override {
         require(
             msg.sender != address(this) && msg.sender.code.length != 0 && _account().executorFor(msg.sender) == SELF,

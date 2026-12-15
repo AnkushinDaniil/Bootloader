@@ -4,9 +4,9 @@ pragma solidity ^0.8.28;
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {KEY_PROOF_TYPEHASH, SIGNED_UPDATE_TYPEHASH} from "./Constants.sol";
-import {AccountAuth, IAuthority} from "./auth/AccountAuth.sol";
-import {Signer, SignerLib} from "./auth/Signer.sol";
+import {KEY_PROOF_TYPEHASH, SIGNED_UPDATE_TYPEHASH} from "./ExampleConstants.sol";
+import {AccountAuth, IAuthority} from "../auth/AccountAuth.sol";
+import {Signer, SignerLib} from "../auth/Signer.sol";
 
 /// @dev Signer and implementation updates for the installed account.
 abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IAuthority {

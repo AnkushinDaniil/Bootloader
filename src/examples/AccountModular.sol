@@ -5,21 +5,22 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BootloaderFactory} from "./BootloaderFactory.sol";
-import {ATOMIC_BATCH_MODE, PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORTS_SLOT} from "./Constants.sol";
+import {BootloaderFactory} from "../BootloaderFactory.sol";
+import {ATOMIC_BATCH_MODE, PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORTS_SLOT} from "./ExampleConstants.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {BatchExecution} from "./BatchExecution.sol";
 import {AccountUpdates} from "./AccountUpdates.sol";
-import {Signer} from "./auth/Signer.sol";
+import {Signer} from "../auth/Signer.sol";
 
 /// @notice Runtime routing for trusted transport code. Modules run by delegatecall with full proxy privileges.
-contract AccountModular is AccountUpdates, IERC7821, ReentrancyGuardTransient {
+contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyGuardTransient {
     using TransientSlot for bytes32;
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
 
     address private immutable FACTORY;
 
-    /// @dev executor is the caller of execute, or zero for a module with no direct execute route.
+    /// @dev executor is an external caller of execute, or zero for a selector-only module.
     struct Transport {
         address module;
         bytes4[] selectors;
@@ -137,7 +138,10 @@ contract AccountModular is AccountUpdates, IERC7821, ReentrancyGuardTransient {
             routes.selector[selector] = module;
         }
         if (config.executor != address(0)) {
-            require(routes.executor[config.executor] == address(0), ExecutorUnavailable(config.executor));
+            require(
+                config.executor != address(this) && routes.executor[config.executor] == address(0),
+                ExecutorUnavailable(config.executor)
+            );
             routes.executor[config.executor] = module;
         }
         installed.selectors = config.selectors;
@@ -163,11 +167,15 @@ contract AccountModular is AccountUpdates, IERC7821, ReentrancyGuardTransient {
         require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
     }
 
-    /// @dev Route by caller. Each transport must still authenticate msg.sender.
+    /// @dev Self-calls are native. External callers must use a registered transport.
     function execute(bytes32, bytes calldata) external payable {
         require(!_reentrancyGuardEntered(), Unauthorized());
         if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
             require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
+        }
+        if (msg.sender == address(this)) {
+            _run(_checkedBatch(msg.data, this.execute.selector), false);
+            return;
         }
         address module = _routes().executor[msg.sender];
         require(module != address(0), Unauthorized());

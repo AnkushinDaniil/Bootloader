@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
-import {ATOMIC_BATCH_MODE, EXECUTION_DATA_OFFSET} from "../Constants.sol";
-import {Signer} from "../auth/Signer.sol";
-import {SignerAuth} from "../auth/SignerAuth.sol";
-import {ITransportAccount} from "./ITransportAccount.sol";
+import {ATOMIC_BATCH_MODE, EXECUTION_DATA_OFFSET} from "./ExampleConstants.sol";
 
-/// @dev Shared batch execution for delegatecall modules. The account owns setup, keys and upgrades.
-abstract contract Transport is SignerAuth {
-    address internal immutable SELF = address(this);
-
-    error Unauthorized();
-    error InvalidUpdates();
-
+/// @dev The account and its executors share the same atomic batch format and target restrictions.
+abstract contract BatchExecution {
     struct Call {
         address target;
         uint256 value;
@@ -22,34 +13,6 @@ abstract contract Transport is SignerAuth {
     }
 
     error InvalidApplication();
-
-    modifier onlyDelegateCall() {
-        require(address(this) != SELF, Unauthorized());
-        _;
-    }
-
-    function _account() internal view returns (ITransportAccount) {
-        return ITransportAccount(address(this));
-    }
-
-    function _signer() internal view override returns (Signer memory) {
-        return _account().signer();
-    }
-
-    function _apply(bytes calldata execution) internal {
-        require(bytes4(execution) == ITransportAccount.executeUpdates.selector, InvalidUpdates());
-        Address.functionCall(address(this), execution);
-    }
-
-    function _authorizeExecution() internal view virtual;
-
-    function _afterExecution() internal virtual {}
-
-    function execute(bytes32, bytes calldata) external payable onlyDelegateCall {
-        _authorizeExecution();
-        _run(_checkedBatch(msg.data, this.execute.selector), false);
-        _afterExecution();
-    }
 
     /// @dev Only callbacks that return results pay to copy successful return data.
     function _run(Call[] memory calls, bool collect) internal virtual returns (bytes[] memory results) {

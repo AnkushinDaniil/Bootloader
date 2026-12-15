@@ -5,10 +5,10 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
-import {AccountModular} from "../src/AccountModular.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {Transport4337} from "../src/transports/Transport4337.sol";
-import {Transport} from "../src/transports/Transport.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {Transport4337} from "../src/examples/transports/Transport4337.sol";
+import {BatchExecution} from "../src/examples/BatchExecution.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Marker, AccountSetup} from "./helpers/AccountSetup.sol";
 
@@ -155,7 +155,7 @@ contract ValidationPersistenceTest is ValidationSetup {
         bytes memory change = _single(2, _remove(module4337));
         PackedUserOperation memory op = _update(change, _mark(), OWNER_KEY);
         vm.expectCall(address(marker), abi.encodeCall(marker.mark, ()), 0);
-        _aa23(0, abi.encodeWithSelector(Transport.InvalidApplication.selector));
+        _aa23(0, abi.encodeWithSelector(BatchExecution.InvalidApplication.selector));
         _handle(op);
         assertEq(account.authorityHash(), beforeRemoval);
         assertEq(account.executorFor(EP), module4337);
@@ -194,7 +194,7 @@ contract ValidationIsolationTest is ValidationSetup {
         sender.execute(BASIC, "");
         op.callData = bytes.concat(op.callData, hex"00");
         op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
-        _aa23(0, abi.encodeWithSelector(Transport.InvalidApplication.selector));
+        _aa23(0, abi.encodeWithSelector(BatchExecution.InvalidApplication.selector));
         _handle(op);
         _unchanged();
     }

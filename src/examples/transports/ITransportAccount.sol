@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Signer} from "../auth/Signer.sol";
+import {Signer} from "../../auth/Signer.sol";
 
 /// @dev Native methods on the proxy. Modules use this interface without inheriting the account.
 interface ITransportAccount {

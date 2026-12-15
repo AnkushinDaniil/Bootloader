@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameConstants} from "../../Constants.sol";
+import {FrameConstants} from "../../ExampleConstants.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 
 /// @dev EIP-8141 at 7dbd3287. FrameHelper.yul takes a one-byte tag followed by 32-byte words.

@@ -2,9 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
-import {AccountModular} from "../src/AccountModular.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 

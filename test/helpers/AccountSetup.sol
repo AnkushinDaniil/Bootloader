@@ -13,15 +13,15 @@ import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC
 import {Signer} from "../../src/auth/Signer.sol";
 import {Bootloader} from "../../src/Bootloader.sol";
 import {BootloaderFactory} from "../../src/BootloaderFactory.sol";
-import {AccountUpdates} from "../../src/AccountUpdates.sol";
+import {AccountUpdates} from "../../src/examples/AccountUpdates.sol";
 import {FrameCode} from "../fixtures/FrameCode.sol";
-import {AccountModular} from "../../src/AccountModular.sol";
-import {DelegationManager} from "../../src/transports/DelegationManager.sol";
-import {Transport4337} from "../../src/transports/Transport4337.sol";
-import {FrameClaims} from "../../src/transports/frames/FrameClaims.sol";
-import {TransportConfigs} from "../../examples/TransportConfigs.sol";
-import {FactoryFrames} from "../../src/transports/frames/FactoryFrames.sol";
-import {FactoryAdapter, Factory4337} from "../../src/transports/FactoryAdapters.sol";
+import {AccountModular} from "../../src/examples/AccountModular.sol";
+import {DelegationManager} from "../../src/examples/transports/DelegationManager.sol";
+import {Transport4337} from "../../src/examples/transports/Transport4337.sol";
+import {FrameClaims} from "../../src/examples/transports/frames/FrameClaims.sol";
+import {TransportConfigs} from "../../src/examples/TransportConfigs.sol";
+import {FactoryFrames} from "../../src/examples/transports/frames/FactoryFrames.sol";
+import {FactoryAdapter, Factory4337} from "../../src/examples/transports/FactoryAdapters.sol";
 
 contract Marker {
     uint256 public hits;
@@ -256,7 +256,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _frames() internal view returns (AccountModular.Transport memory) {
-        return TransportConfigs.frames(moduleFrames, proxy);
+        return TransportConfigs.frames(moduleFrames);
     }
 
     function _delegation() internal view returns (AccountModular.Transport memory) {

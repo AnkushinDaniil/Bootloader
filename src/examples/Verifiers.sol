@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
-import {INVALID_SIGNATURE} from "../Constants.sol";
+import {INVALID_SIGNATURE} from "./ExampleConstants.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {LeanSphincs as Sphincs} from "lean-sphincs/LeanSphincs.sol";
 

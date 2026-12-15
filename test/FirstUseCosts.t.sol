@@ -5,10 +5,10 @@ import {console2} from "forge-std/console2.sol";
 import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
-import {AccountModular} from "../src/AccountModular.sol";
+import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 /// @dev Compare cold first uses. Measure the outer transaction separately from EntryPoint's accounting.

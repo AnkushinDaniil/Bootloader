@@ -13,12 +13,12 @@ import {
     ATOMIC_BATCH_MODE,
     PENDING_CALLER_SLOT,
     PENDING_EXECUTION_SLOT
-} from "../Constants.sol";
+} from "../ExampleConstants.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
-import {Transport} from "./Transport.sol";
+import {BatchTransport} from "./BatchTransport.sol";
 
 /// @notice EntryPoint v0.9. Updates commit in validation. Only the application reaches execute.
-contract Transport4337 is Transport, IAccount {
+contract Transport4337 is BatchTransport, IAccount {
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
     using TransientSlot for bytes32;

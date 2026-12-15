@@ -4,9 +4,9 @@ pragma solidity ^0.8.28;
 import {VmSafe} from "forge-std/Vm.sol";
 import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
 import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
-import {FrameConstants as Frames} from "../../src/Constants.sol";
-import {TransportFrames} from "../../src/transports/frames/TransportFrames.sol";
-import {FactoryAdapter} from "../../src/transports/FactoryAdapters.sol";
+import {FrameConstants as Frames} from "../../src/examples/ExampleConstants.sol";
+import {TransportFrames} from "../../src/examples/transports/frames/TransportFrames.sol";
+import {FactoryAdapter} from "../../src/examples/transports/FactoryAdapters.sol";
 import {AccountSetup} from "./AccountSetup.sol";
 
 /// @dev Replace only the new EVM instructions on Cancun. Even APPROVE must work under STATICCALL.

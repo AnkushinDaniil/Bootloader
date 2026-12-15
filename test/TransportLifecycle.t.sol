@@ -6,9 +6,9 @@ import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAcc
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {ISenderCreator} from "account-abstraction/interfaces/ISenderCreator.sol";
 import {SignerLib} from "../src/auth/Signer.sol";
-import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
-import {AccountModular} from "../src/AccountModular.sol";
-import {TransportFrames} from "../src/transports/frames/TransportFrames.sol";
+import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
+import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 /// @notice One proxy, one implementation, three transport configurations.
@@ -43,7 +43,8 @@ contract ModularLifecycleTest is FrameSetup {
         assertEq(marker.hits(), 3);
         assertEq(marker.lastCaller(), proxy);
         assertEq(account.executorFor(EP), module4337);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
+        assertEq(account.executorFor(proxy), address(0));
         _stage(2, expectedSigner, "ERC-4337 + Frames (modeled)");
 
         // Remove the ERC-4337 routes by SENDER, then sign a fresh frame.
@@ -53,7 +54,7 @@ contract ModularLifecycleTest is FrameSetup {
         assertEq(marker.lastCaller(), proxy);
         _assertRemoved();
         assertEq(account.executorFor(EP), address(0));
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         _stage(3, expectedSigner, "Frames (modeled)");
     }
 

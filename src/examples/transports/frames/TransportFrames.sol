@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameConstants} from "../../Constants.sol";
+import {FrameConstants} from "../../ExampleConstants.sol";
 import {Frames} from "./Frames.sol";
 import {IFrameValidation} from "./IFrameValidation.sol";
 import {Transport} from "../Transport.sol";
 
-/// @notice Static VERIFY and authorized SENDER batches. Claim resolution stays in the validator.
+/// @notice Static VERIFY authorizes a SENDER self-call. The account handles execution.
 contract TransportFrames is Transport {
     IFrameValidation public immutable frameLogic;
 
@@ -24,9 +24,5 @@ contract TransportFrames is Transport {
         require(expectedAuthority == _account().authorityHash(), StaleAuthority());
         uint256 scope = frameLogic.validateFrame();
         Frames.approve(frameLogic.frameHelper(), scope);
-    }
-
-    function _authorizeExecution() internal view override {
-        require(msg.sender == address(this), Unauthorized());
     }
 }

@@ -5,8 +5,8 @@ import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC
 import {VmSafe} from "forge-std/Vm.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {AccountModular} from "../src/AccountModular.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 import {StandardOnly} from "./helpers/StandardOnly.sol";
 

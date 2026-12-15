@@ -6,7 +6,7 @@ import {KEY_CONFIG_SLOT} from "../src/Constants.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
-import {AccountModular} from "../src/AccountModular.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 /// @dev Test-only alternative. Store the whole credential in one ABI-encoded bytes value.

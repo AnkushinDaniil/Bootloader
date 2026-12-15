@@ -6,14 +6,15 @@ import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7579Execution, Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
-import {DelegationManager} from "../src/transports/DelegationManager.sol";
-import {AccountModular} from "../src/AccountModular.sol";
-import {Transport} from "../src/transports/Transport.sol";
-import {TransportConfigs} from "../examples/TransportConfigs.sol";
+import {DelegationManager} from "../src/examples/transports/DelegationManager.sol";
+import {AccountModular} from "../src/examples/AccountModular.sol";
+import {BatchExecution} from "../src/examples/BatchExecution.sol";
+import {Transport} from "../src/examples/transports/Transport.sol";
+import {TransportConfigs} from "../src/examples/TransportConfigs.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {Transport7710} from "../src/transports/Transport7710.sol";
+import {Transport7710} from "../src/examples/transports/Transport7710.sol";
 import {AccountSetup, Marker} from "./helpers/AccountSetup.sol";
 
 contract Transport7710Test is AccountSetup {
@@ -150,7 +151,7 @@ contract Transport7710Test is AccountSetup {
         assertEq(marker.hits(), 1);
     }
 
-    function testBatchRequiresRedemptionAndRunsAsTheProxy() public {
+    function testExternalBatchRequiresRedemptionAndRunsAsTheProxy() public {
         Execution[] memory calls = new Execution[](2);
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         calls[1] = calls[0];
@@ -158,7 +159,7 @@ contract Transport7710Test is AccountSetup {
         Redemption memory r = _grant(BASIC, batch, 200_000, "");
         vm.expectRevert(AccountUpdates.Unauthorized.selector);
         account.execute(BASIC, batch);
-        vm.prank(proxy);
+        vm.prank(module7710);
         vm.expectRevert(AccountUpdates.Unauthorized.selector);
         account.execute(BASIC, batch);
         vm.prank(EP);
@@ -299,14 +300,14 @@ contract Transport7710Test is AccountSetup {
         for (uint256 i; i < 2; ++i) {
             bytes4 callback = i == 0 ? EXECUTE : FROM_EXECUTOR;
             Redemption memory r = _permit(callback, BASIC, batch, 200_000, "");
-            vm.expectRevert(Transport.InvalidApplication.selector);
+            vm.expectRevert(BatchExecution.InvalidApplication.selector);
             _redeem(r);
             r = _permit(callback, BASIC, abi.encode(new Execution[](0)), 200_000, "");
-            vm.expectRevert(Transport.InvalidApplication.selector);
+            vm.expectRevert(BatchExecution.InvalidApplication.selector);
             _redeem(r);
             calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
             r = _permit(callback, BASIC, bytes.concat(abi.encode(calls), hex"00"), 200_000, "");
-            vm.expectRevert(Transport.InvalidApplication.selector);
+            vm.expectRevert(BatchExecution.InvalidApplication.selector);
             _redeem(r);
         }
         _unchanged();

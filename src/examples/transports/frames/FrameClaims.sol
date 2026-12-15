@@ -2,10 +2,10 @@
 pragma solidity ^0.8.28;
 
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
-import {FrameConstants} from "../../Constants.sol";
+import {FrameConstants} from "../../ExampleConstants.sol";
 import {Frames} from "./Frames.sol";
 import {IFrameVerifier} from "./IFrameVerifier.sol";
-import {Signer} from "../../auth/Signer.sol";
+import {Signer} from "../../../auth/Signer.sol";
 import {ITransportAccount} from "../ITransportAccount.sol";
 import {IFrameValidation} from "./IFrameValidation.sol";
 

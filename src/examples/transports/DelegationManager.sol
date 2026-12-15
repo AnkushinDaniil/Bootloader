@@ -13,9 +13,9 @@ import {
     DELEGATION_HEADER_SIZE,
     DELEGATION_TYPEHASH,
     DELEGATION_GAS_RESERVE
-} from "../Constants.sol";
-import {SignerLib} from "../auth/Signer.sol";
-import {TypedData} from "../auth/SignerAuth.sol";
+} from "../ExampleConstants.sol";
+import {SignerLib} from "../../auth/Signer.sol";
+import {TypedData} from "../../auth/SignerAuth.sol";
 import {ITransportAccount} from "./ITransportAccount.sol";
 
 /// @notice External ERC-7710 manager for exact, single-use permissions. Accounts opt in by registering this executor.

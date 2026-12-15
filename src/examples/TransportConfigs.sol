@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {AccountModular} from "../src/AccountModular.sol";
-import {Transport4337} from "../src/transports/Transport4337.sol";
-import {Transport7710} from "../src/transports/Transport7710.sol";
-import {TransportFrames} from "../src/transports/frames/TransportFrames.sol";
-import {ENTRY_POINT_V09} from "../src/Constants.sol";
+import {AccountModular} from "./AccountModular.sol";
+import {Transport4337} from "./transports/Transport4337.sol";
+import {Transport7710} from "./transports/Transport7710.sol";
+import {TransportFrames} from "./transports/frames/TransportFrames.sol";
+import {ENTRY_POINT_V09} from "./ExampleConstants.sol";
 
 /// @dev Wallet-side examples. Check the module and its dependencies before signing its routes.
 library TransportConfigs {
@@ -18,11 +18,11 @@ library TransportConfigs {
         return AccountModular.Transport(module, selectors, ENTRY_POINT_V09);
     }
 
-    function frames(address module, address proxy) internal view returns (AccountModular.Transport memory) {
+    function frames(address module) internal view returns (AccountModular.Transport memory) {
         bytes4[] memory selectors = new bytes4[](2);
         selectors[0] = TransportFrames.verifyFrame.selector;
         selectors[1] = TransportFrames(module).frameLogic.selector;
-        return AccountModular.Transport(module, selectors, proxy);
+        return AccountModular.Transport(module, selectors, address(0));
     }
 
     function erc7710(address module, address manager) internal view returns (AccountModular.Transport memory) {

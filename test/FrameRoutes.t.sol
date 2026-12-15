@@ -5,10 +5,10 @@ import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {FrameModel} from "./helpers/FrameModel.sol";
 import {StandardOnly} from "./helpers/StandardOnly.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {FrameClaims} from "../src/transports/frames/FrameClaims.sol";
-import {FrameConstants as Frames} from "../src/Constants.sol";
-import {AccountUpdates} from "../src/AccountUpdates.sol";
-import {TransportFrames} from "../src/transports/frames/TransportFrames.sol";
+import {FrameClaims} from "../src/examples/transports/frames/FrameClaims.sol";
+import {FrameConstants as Frames} from "../src/examples/ExampleConstants.sol";
+import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 contract CrossChainDeploymentTest is FrameSetup {
@@ -50,7 +50,7 @@ contract CrossChainDeploymentTest is FrameSetup {
         assertTrue(success);
         assertEq(abi.decode(result, (bytes32)), expectedSigner);
         assertEq(_target(), implementation);
-        assertEq(account.executorFor(proxy), moduleFrames);
+        assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         assertEq(account.executorFor(EP), address(0));
         assertEq(account.initialAuthority(), request.authority);
         assertEq(account.authorityHash(), request.authority);
@@ -184,7 +184,7 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x51eea83d2b4a340b40c275b1e4757712d75d4f4eb79cfe85fe15c0e3ec942ea3);
+        assertEq(_frameHash(req), 0xc207fc3954129ebdfedeb88e47d72e1c0ab0889d49d364abb78c4dc5280124bf);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {

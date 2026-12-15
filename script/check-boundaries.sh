@@ -12,8 +12,8 @@ check_unit() {
 }
 frames='[Ff]rame'
 aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthLib'
-batch='ERC7821|BatchExecutionLib'
-schemes='SlotDerivation\.sol|src/auth/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
+batch='ERC7821|BatchExecution|BatchTransport'
+schemes='SlotDerivation\.sol|src/examples/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
 methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signers\('
 delegation='redeemDelegations|delegationNonce|delegationHash|supportsDelegationMode'
 management='installTransport|removeTransport|activate|transportFor|executorFor'
@@ -21,10 +21,14 @@ transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|e
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
-  check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/(transports/|AccountUpdates|AccountModular)|ERC7710" "$methods|$transport_methods"
+  check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/examples/|ERC7710" "$methods|$transport_methods"
 done
+# Every source outside src/examples must belong to the factory's dependency tree.
+diff -u \
+  <(jq -r '.metadata.sources | keys[] | select(startswith("src/"))' out/BootloaderFactory.sol/BootloaderFactory.json) \
+  <(find src -type f \( -name '*.sol' -o -name '*.yul' \) ! -path 'src/examples/*' | LC_ALL=C sort)
 check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods"
-check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
+check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/examples/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
 # Only one concrete contract in src can serve as the proxy's installed implementation.
 implementations=$(jq -r '
   select((.bytecode.object | length) > 2 and .methodIdentifiers["proxiableUUID()"] != null)
@@ -43,21 +47,27 @@ jq -e '
   .methodIdentifiers["removeTransport(address)"] != null
 ' out/AccountModular.sol/AccountModular.json >/dev/null
 
-# Each transport exposes only its protocol methods and the shared execution entry point.
-module_sources="$schemes|src/(AccountModular|AccountUpdates|Bootloader|auth/KeyConfig|auth/AccountAuth)"
+# Only transports with external executors expose execute. Frames authorizes native account self-calls.
+module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/KeyConfig|auth/AccountAuth)"
 module_methods="$management|proxiableUUID|migrate|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signer\(|authorityHash"
 check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710" "$module_methods|$frames|$delegation"
 check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager" "$module_methods|$frames|$delegation|validateUserOp|entryPoint|isValidSignature"
 check_unit DelegationManager DelegationManager "$module_sources|$frames|$aa|/Transport(4337|7710)?\.sol" "$module_methods|$frames|validateUserOp|entryPoint|^execute"
-check_unit TransportFrames TransportFrames "$module_sources|$aa|/Frame(Claims|Code)\.sol|Transport7710" "$module_methods|$delegation|validateUserOp|entryPoint|frameClaim"
-for module in Transport4337 Transport7710 TransportFrames; do
+check_unit TransportFrames TransportFrames "$module_sources|$aa|$batch|/Frame(Claims|Code)\.sol|Transport7710" "$module_methods|$delegation|validateUserOp|entryPoint|frameClaim"
+jq -e '
+  .methodIdentifiers == {
+    "frameLogic()": "735539de",
+    "verifyFrame(bytes32)": "7c2d30d0"
+  } and (all(.abi[]; .type != "fallback" and .type != "receive"))
+' out/TransportFrames.sol/TransportFrames.json >/dev/null
+for module in Transport4337 Transport7710; do
   jq -e '
     .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
     (all(.abi[]; .type != "fallback" and .type != "receive"))
   ' "out/$module.sol/$module.json" >/dev/null
 done
 # An installed route must never be shadowed by a native function on the router.
-reserved=$(sed -n '/function _reserved(/,/^    }/p' src/AccountModular.sol)
+reserved=$(sed -n '/function _reserved(/,/^    }/p' src/examples/AccountModular.sol)
 while read -r method; do
   [[ "$reserved" == *"this.$method.selector"* ]] || {
     echo "Missing reserved router selector for $method" >&2
