@@ -2,34 +2,36 @@
 pragma solidity ^0.8.28;
 
 import {Signer} from "../Signer.sol";
-import {CanonicalDeployer} from "../core/CanonicalDeployer.sol";
+import {BootloaderFactory} from "../BootloaderFactory.sol";
 
 /// @dev Neither adapter issues CREATE2 or verifies an approval. The caller is fixed at deployment.
 abstract contract FactoryAdapter {
-    CanonicalDeployer public immutable deployer;
+    BootloaderFactory public immutable factory;
     address private immutable CALLER;
 
     error Unauthorized();
 
-    constructor(CanonicalDeployer target, address caller) {
+    constructor(BootloaderFactory target, address caller) {
         require(caller != address(0), Unauthorized());
-        deployer = target;
+        factory = target;
         CALLER = caller;
     }
 
-    function createAccount(Signer[] calldata initial, bytes calldata execution, bytes calldata approval)
-        external
-        returns (address)
-    {
+    function createAccount(
+        Signer[] calldata initial,
+        address implementation,
+        bytes calldata initData,
+        bytes calldata approval
+    ) external returns (address) {
         require(msg.sender == CALLER, Unauthorized());
-        return deployer.createAndMigrate(initial, execution, approval);
+        return factory.createAndMigrate(initial, implementation, initData, approval);
     }
 }
 
 contract Factory4337 is FactoryAdapter {
-    constructor(CanonicalDeployer target, address senderCreator) FactoryAdapter(target, senderCreator) {}
+    constructor(BootloaderFactory target, address senderCreator) FactoryAdapter(target, senderCreator) {}
 }
 
 contract FactoryFrames is FactoryAdapter {
-    constructor(CanonicalDeployer target) FactoryAdapter(target, address(0xaa)) {}
+    constructor(BootloaderFactory target) FactoryAdapter(target, address(0xaa)) {}
 }

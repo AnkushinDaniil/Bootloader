@@ -3,10 +3,10 @@ pragma solidity ^0.8.28;
 
 import {VmSafe} from "forge-std/Vm.sol";
 import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
-import {FrameModel, Secp256k1VerifierModel} from "../FrameModel.sol";
-import {FramesSupport} from "../../src/transports/AccountFrames.sol";
-import {FactoryAdapter} from "../../src/transports/FactoryAdapters.sol";
-import {PrototypeSetup} from "./PrototypeSetup.sol";
+import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
+import {FramesSupport} from "../src/transports/AccountFrames.sol";
+import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
+import {AccountSetup} from "./AccountSetup.sol";
 
 /// @dev Replace only the new EVM instructions on Cancun. Even APPROVE must work under STATICCALL.
 /// The driver observes the successful APPROVE instruction and applies its protocol effects outside VERIFY.
@@ -43,7 +43,7 @@ contract StaticInstructions {
 
 /// @dev EIP-8141 at ethereum/EIPs 7dbd3287, single ECDSA PROOF, optional DEFAULT,
 /// self VERIFY and one SENDER. No client, multidimensional gas accounting or fee collection.
-abstract contract FrameSetup is PrototypeSetup {
+abstract contract FrameSetup is AccountSetup {
     using RLP for RLP.Encoder;
 
     address internal constant SECP = address(0x81a1);
@@ -119,11 +119,11 @@ abstract contract FrameSetup is PrototypeSetup {
     }
 
     function _deployment(address destination) internal view returns (bytes memory) {
-        bytes memory setup = _setup(destination);
-        return
-            abi.encodeCall(
-                FactoryAdapter.createAccount, (_list(owner), setup, _approval(address(adapterFrames), setup))
-            );
+        bytes memory setup = _activate(_list(owner));
+        return abi.encodeCall(
+            FactoryAdapter.createAccount,
+            (_list(owner), destination, setup, _approval(address(adapterFrames), destination, setup))
+        );
     }
 
     /// @dev An external boundary lets invalid transactions unwind the entire modeled prefix, including DEFAULT.

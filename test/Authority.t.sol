@@ -2,14 +2,15 @@
 pragma solidity ^0.8.28;
 
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {AccountUpdates} from "../../src/core/AccountUpdates.sol";
-import {FactoryAdapter} from "../../src/transports/FactoryAdapters.sol";
-import {TransportAccount} from "../../src/transports/TransportAccount.sol";
-import {LeanAuth} from "../../src/LeanAuth.sol";
-import {Signer} from "../../src/Signer.sol";
-import {PrototypeSetup} from "./PrototypeSetup.sol";
+import {Bootloader} from "../src/Bootloader.sol";
+import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
+import {TransportAccount} from "../src/transports/TransportAccount.sol";
+import {LeanAuth} from "../src/LeanAuth.sol";
+import {Signer} from "../src/Signer.sol";
+import {AccountSetup} from "./AccountSetup.sol";
 
-contract SharedAuthorityTest is PrototypeSetup {
+contract SharedAuthorityTest is AccountSetup {
     function testOrderedNofNInstallationAndFreshKeyProofs() public {
         Signer[] memory pair = new Signer[](2);
         pair[0] = _list(owner)[0];
@@ -17,17 +18,17 @@ contract SharedAuthorityTest is PrototypeSetup {
         Signer[] memory reversed = new Signer[](2);
         (reversed[0], reversed[1]) = (pair[1], pair[0]);
         assertNotEq(issuer.getAddress(pair), issuer.getAddress(reversed));
-        bytes memory setup = _single(0, _code(address(dual), _activate(pair)));
-        bytes32 digest = _installationHash(address(this), pair, setup);
+        bytes memory setup = _activate(pair);
+        bytes32 digest = _installationHash(address(this), pair, address(dual), setup);
         bytes memory first = _sig(OWNER_KEY, digest);
         bytes memory second = _sig(OTHER_KEY, digest);
-        vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        issuer.createAndMigrate(pair, setup, first);
-        vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        issuer.createAndMigrate(pair, setup, bytes.concat(second, first));
-        vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        issuer.createAndMigrate(reversed, setup, bytes.concat(second, first));
-        proxy = issuer.createAndMigrate(pair, setup, bytes.concat(first, second));
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        issuer.createAndMigrate(pair, address(dual), setup, first);
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        issuer.createAndMigrate(pair, address(dual), setup, bytes.concat(second, first));
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        issuer.createAndMigrate(reversed, address(dual), setup, bytes.concat(second, first));
+        proxy = issuer.createAndMigrate(pair, address(dual), setup, bytes.concat(first, second));
         account = TransportAccount(payable(proxy));
         assertEq(_target(), address(dual));
         assertEq(account.signersHash(), keccak256(abi.encode(pair)));
@@ -69,11 +70,12 @@ contract SharedAuthorityTest is PrototypeSetup {
             )
         );
         proofs[0] = _raw(OWNER_KEY, _typed(proxy, proofHash));
-        bytes memory setup =
-            _pair(0, bytes.concat(_keys(next), abi.encode(proofs)), _code(address(only4337), _activate(next)));
-        bytes memory approval = _sig(OTHER_KEY, _installationHash(address(adapter4337), initial, setup));
+        bytes memory setup = abi.encodeCall(TransportAccount.activateWithSigners, (next, proofs));
+        bytes memory approval =
+            _sig(OTHER_KEY, _installationHash(address(adapter4337), initial, address(only4337), setup));
         bytes memory initCode = abi.encodePacked(
-            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (initial, setup, approval))
+            address(adapter4337),
+            abi.encodeCall(FactoryAdapter.createAccount, (initial, address(only4337), setup, approval))
         );
         PackedUserOperation memory op = _op(proxy, initCode, _mark());
         state = keccak256(abi.encode(address(only4337), uint256(2), next));

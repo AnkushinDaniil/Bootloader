@@ -5,9 +5,9 @@ import {console2} from "forge-std/console2.sol";
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {ISenderCreator} from "account-abstraction/interfaces/ISenderCreator.sol";
-import {Signers} from "../../src/Signer.sol";
-import {AccountUpdates} from "../../src/core/AccountUpdates.sol";
-import {FactoryAdapter} from "../../src/transports/FactoryAdapters.sol";
+import {Signers} from "../src/Signer.sol";
+import {AccountUpdates} from "../src/AccountUpdates.sol";
+import {FactoryAdapter} from "../src/transports/FactoryAdapters.sol";
 import {FrameSetup} from "./FrameSetup.sol";
 
 /// @notice The single runnable example. forge test --match-contract TransportLifecycle -vv
@@ -65,7 +65,10 @@ contract TransportLifecycle is FrameSetup {
         assertEq(keccak256(abi.encode(account.signers())), ordered);
         assertEq(account.signersHash(), ordered);
         assertEq(account.authorityHash(), keccak256(abi.encode(target, epoch, _list(owner))));
-        assertEq(account.verifierSetHash(), core.verifierSetHash());
+        assertEq(
+            account.verifierSetHash(),
+            keccak256(abi.encode(issuer.ecdsaVerifier(), issuer.leanSphincsVerifier(), issuer.oneTime()))
+        );
         console2.log("Available transports", transports);
         console2.log("Proxy", proxy);
         console2.log("Implementation", target);
