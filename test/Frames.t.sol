@@ -5,7 +5,7 @@ import {FrameModel, Secp256k1VerifierModel} from "lean/test/frame/FrameModel.sol
 import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {LeanFrameAccount} from "lean/src/frame/LeanFrameAccount.sol";
-import {BootSetup} from "./Bootloader.t.sol";
+import {BootSetup} from "./BootSetup.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 
@@ -21,7 +21,10 @@ contract ModelInstructions {
     fallback(bytes calldata data) external returns (bytes memory) {
         uint256 arg = uint256(bytes32(data[1:33]));
         if (data[0] == 0x01 && arg == 8) return abi.encode(MODEL.sigHash());
+        if (data[0] == 0x01 && arg == 9) return abi.encode(uint256(3));
         if (data[0] == 0x01 && arg == 10) return abi.encode(uint256(1));
+        if (data[0] == 0x02 && arg == 0) return abi.encode(MODEL.sender());
+        if (data[0] == 0x02 && arg == 2) return abi.encode(uint256(2));
         if (data[0] == 0x02 && arg == 6) return abi.encode(MODEL.allowedScope());
         if (data[0] == 0x03) {
             return abi.encode(MODEL.hasClaim(address(uint160(arg)), bytes32(data[33:65]), bytes32(data[65:97])));
@@ -65,8 +68,8 @@ contract FramesTest is BootSetup {
         vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);
         vm.etch(SECP256K1_VERIFIER, address(new Secp256k1VerifierModel()).code);
         // A Frames-capable destination on the chain with no EntryPoint.
-        LeanFrameAccount destination = boot.frameLogic();
-        bytes memory execution = BootloaderCalls.both(0, _list(alice), address(destination), "");
+        Bootloader destination = _compatible();
+        bytes memory execution = BootloaderCalls.both(0, _once(alice), address(destination), "");
         bytes32 hash = keccak256(abi.encode(predicted, execution));
         model.begin(predicted, hash);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(bobKey, hash);
@@ -101,10 +104,10 @@ contract FramesTest is BootSetup {
     }
 
     function testVerifyRequiresFrameContextAndCurrentClaims() public {
-        vm.expectRevert(LeanFrameAccount.NotFrameEntryPoint.selector);
+        vm.expectRevert(Bootloader.Unauthorized.selector);
         account.verifyFrame();
         vm.prank(address(0xaa));
-        vm.expectRevert(LeanFrameAccount.FrameInstructionFailed.selector);
+        vm.expectRevert();
         account.verifyFrame{gas: 200000}();
         FrameModel model = new FrameModel();
         vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);

@@ -5,6 +5,8 @@ import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {Bootloader} from "./Bootloader.sol";
+import {LeanSetup} from "./LeanAuth.sol";
+import {Destinations} from "./Destinations.sol";
 
 /// @notice One CREATE2 address per ordered initial signer list, even after updates.
 contract BootloaderFactory {
@@ -14,8 +16,10 @@ contract BootloaderFactory {
 
     event AccountCreated(address indexed account, bytes32 indexed initialSignersHash);
 
-    constructor() {
-        implementation = new Bootloader();
+    /// @dev One shared destination registry is deployed identically on every chain.
+    /// It is independent of the user's selected account and transport.
+    constructor(Destinations destinations) {
+        implementation = new Bootloader(LeanSetup.deploy(), destinations);
     }
 
     /// @dev Pure address derivation with respect to signer data. A verifier may have

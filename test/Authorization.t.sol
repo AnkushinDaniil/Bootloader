@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BootSetup} from "./Bootloader.t.sol";
+import {BootSetup} from "./BootSetup.sol";
+import {Destinations} from "../src/Destinations.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {LeanAccount} from "lean/src/LeanAccount.sol";
@@ -35,8 +36,10 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testSelfCallsCanBeUsedIndependently() public {
+        bytes memory update = _proven(bob, bobKey);
         vm.prank(address(account));
-        account.updateSigners(_list(bob));
+        (bool ok,) = address(account).call(update);
+        assertTrue(ok);
         assertEq(account.updateNonce(), 1);
         assertEq(_target(), address(boot));
         vm.prank(address(account));
@@ -66,18 +69,18 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testNoncePreventsReplayAfterReturningToSameKeys() public {
-        bytes memory execution = BootloaderCalls.single(0, _keys(bob));
+        bytes memory execution = BootloaderCalls.single(0, _proven(bob, bobKey));
         uint256 until = block.timestamp + 30 days;
         bytes memory sig = _sig(aliceKey, account.signedUpdateHash(execution, until));
         account.executeWithSignature(execution, until, sig);
-        _relay(BootloaderCalls.single(1, _keys(alice)), bobKey);
-        vm.expectRevert(Bootloader.BadNonce.selector);
+        _signed(BootloaderCalls.single(1, _proven(alice, aliceKey)), bobKey);
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
         account.executeWithSignature(execution, until, sig);
         assertEq(account.updateNonce(), 2);
     }
 
     function testDeadlinePayloadDomainAndSignatureFraming() public {
-        bytes memory execution = BootloaderCalls.single(0, _keys(bob));
+        bytes memory execution = BootloaderCalls.single(0, _proven(bob, bobKey));
         uint256 until = block.timestamp + 1 days;
         bytes memory sig = _sig(aliceKey, account.signedUpdateHash(execution, until));
         bytes memory swapped = BootloaderCalls.single(0, _code());
@@ -113,7 +116,9 @@ contract AuthorizationTest is BootSetup {
         second.updateSigners(_list(alice));
         vm.prank(address(account));
         account.updateSigners(_list(alice));
-        bytes memory execution = BootloaderCalls.single(1, abi.encodeCall(Bootloader.updateSigners, list));
+        bytes[] memory proofs = new bytes[](2);
+        proofs[0] = _ecdsa(bobKey, account.keyProofHash(keccak256(abi.encode(list)), 0));
+        bytes memory execution = BootloaderCalls.single(1, BootloaderCalls.signers(list, proofs));
         uint256 until = block.timestamp + 10;
         bytes memory sig = _sig(aliceKey, account.signedUpdateHash(execution, until));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
@@ -134,7 +139,7 @@ contract AuthorizationTest is BootSetup {
     function testOnlySignerThenImplementationCanBePaired() public {
         bytes[] memory calls = new bytes[](2);
         calls[0] = _code();
-        calls[1] = _keys(bob);
+        calls[1] = _proven(bob, bobKey);
         vm.startPrank(address(account));
         vm.expectRevert(Bootloader.InvalidUpdates.selector);
         account.executeUpdates(0, calls);
@@ -153,12 +158,12 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testBadInitializationRevertsBothAndDoesNotConsumeNonce() public {
-        SimpleBunkerModeAccount bunker = new SimpleBunkerModeAccount(entryPoint);
+        SimpleBunkerModeAccount bunker = targets.yoav();
         bytes memory init = abi.encodeCall(bunker.initialize, new address[](0));
-        bytes memory execution = BootloaderCalls.both(0, _list(bob), address(bunker), init);
+        bytes memory execution = BootloaderCalls.both(0, _once(bob), address(bunker), init);
         uint256 until = block.timestamp + 1;
         bytes memory sig = _sig(aliceKey, account.signedUpdateHash(execution, until));
-        vm.expectRevert(SimpleBunkerModeAccount.NoInitialKeys.selector);
+        vm.expectRevert(Destinations.InvalidInitialization.selector);
         account.executeWithSignature(execution, until, sig);
         assertEq(account.updateNonce(), 0);
         assertEq(_target(), address(boot));
@@ -166,9 +171,9 @@ contract AuthorizationTest is BootSetup {
         vm.startPrank(address(account));
         vm.expectRevert();
         account.updateImplementation(address(bunker), "");
-        vm.expectRevert(Bootloader.InvalidImplementation.selector);
+        vm.expectRevert(Destinations.UnsupportedDestination.selector);
         account.updateImplementation(bob, "");
-        vm.expectRevert(Bootloader.InvalidImplementation.selector);
+        vm.expectRevert(Destinations.UnsupportedDestination.selector);
         account.updateImplementation(address(boot), "");
         vm.expectRevert();
         account.updateImplementation(address(ecdsaVerifier), "");
@@ -178,7 +183,7 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testTamperedValidationEnvelopeAndWrongDigest() public {
-        bytes memory execution = BootloaderCalls.single(0, _keys(bob));
+        bytes memory execution = BootloaderCalls.single(0, _proven(bob, bobKey));
         PackedUserOperation memory op = _operation(execution, true, aliceKey);
         bytes32 hash = entryPoint.getUserOpHash(op);
         bytes memory sig = _sig(aliceKey, account.validationUpdateHash(hash, execution));
@@ -202,12 +207,13 @@ contract AuthorizationTest is BootSetup {
     }
 
     function checkPhaseTiming() external {
-        bytes memory execution = BootloaderCalls.single(0, _keys(bob));
+        bytes memory execution = BootloaderCalls.single(0, _proven(bob, bobKey));
         PackedUserOperation memory op = _operation(execution, false, aliceKey);
         bytes32 hash = entryPoint.getUserOpHash(op);
         vm.startPrank(address(entryPoint));
         assertEq(account.validateUserOp(op, hash, 0), 0);
         assertEq(account.updateNonce(), 0);
+        vm.mockCall(address(entryPoint), abi.encodeCall(IEntryPoint.getCurrentUserOpHash, ()), abi.encode(hash));
         bytes[] memory calls = new bytes[](1);
         calls[0] = _code();
         vm.expectRevert(Bootloader.Unauthorized.selector);
@@ -216,7 +222,7 @@ contract AuthorizationTest is BootSetup {
         assertTrue(ok);
         vm.stopPrank();
         assertEq(account.updateNonce(), 1);
-        op = _operation(BootloaderCalls.single(1, _keys(alice)), true, bobKey);
+        op = _operation(BootloaderCalls.single(1, _proven(alice, aliceKey)), true, bobKey);
         hash = entryPoint.getUserOpHash(op);
         vm.prank(address(entryPoint));
         assertEq(account.validateUserOp(op, hash, 0), 0);
@@ -225,7 +231,7 @@ contract AuthorizationTest is BootSetup {
 
     function testBundleCannotSwapCodeUnderPendingExecution() public {
         PackedUserOperation[] memory ops = new PackedUserOperation[](2);
-        ops[0] = _operation(BootloaderCalls.single(0, _keys(bob)), false, aliceKey);
+        ops[0] = _operation(BootloaderCalls.single(0, _proven(bob, bobKey)), false, aliceKey);
         bytes memory execution = BootloaderCalls.single(0, _code());
         ops[1] = _op(address(account), "", "");
         ops[1].nonce++;
@@ -250,6 +256,7 @@ contract AuthorizationTest is BootSetup {
         PackedUserOperation memory op;
         op.sender = address(account);
         op.signature = sig;
+        op.callData = _batch(abi.encodeCall(app.run, ()));
         vm.prank(address(entryPoint));
         assertEq(account.validateUserOp(op, keccak256("test"), 0), 1);
         assertEq(account.updateNonce(), 0);

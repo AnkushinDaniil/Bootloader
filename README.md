@@ -6,13 +6,15 @@ Given the same ordered initial signer configuration, a wallet should derive the 
 
 The address is shared. Authority evolves independently on each chain.
 
-[Address derivation](#address-derivation) · [Updates](#two-independent-updates) · [Authorization](#authorization-and-failure-semantics) · [Frames](#first-use-with-frames) · [Interoperability](#interoperability) · [Tests](#reproduce)
+The [Bootloader](src/Bootloader.sol) commits authorized signer and code changes before dispatching optional application calls. **If the application fails and the outer transaction settles, the updates and consumed authorization persist.** A failed mandatory update prevents application execution. Reverting the enclosing transaction unwinds everything.
+
+[Derivation](#address-derivation) · [Updates](#separate-updates-and-credential-rules) · [ERC-4337](#erc-4337) · [Failure semantics](#bundles-and-rollback) · [Frames](#first-use-with-frames) · [Tests](#reproduce) · [Source reuse](#source-reuse-and-verification)
 
 ## Address derivation
 
-The [factory](src/BootloaderFactory.sol) has no constructor arguments. The same deterministic deployer, zero salt and fixed factory creation code yield the same factory. Its constructor creates the [Bootloader](src/Bootloader.sol), which installs the shared verifiers and Frames helper in a fixed order. These are one-time infrastructure deployments. Each user gets an ERC-1967 proxy.
+[Deploy.s.sol](script/Deploy.s.sol) deploys the same [destination registry](src/Destinations.sol) and [factory](src/BootloaderFactory.sol) with the deterministic deployer and zero salt on every chain. The registry address is the sole factory constructor argument. The factory creates the common verifiers and Bootloader in a fixed order. Each user gets an ERC-1967 proxy pointing directly at Bootloader, starting at update nonce zero.
 
-Let `S0` be a nonempty ordered array of `(address verifier, bytes key)`. Identity includes verifier addresses, exact key bytes and order. A different order or verifier creates a different identity. The factory has no registry, owner or configurable default implementation.
+Let `S0` be a nonempty ordered array of `(address verifier, bytes key)`. Identity includes verifier addresses, exact key bytes and order. A different order or verifier creates a different identity. The factory has no owner or per-user implementation setting.
 
 ```text
 init       = abi.encodeCall(Bootloader.initialize, (S0))
@@ -20,7 +22,7 @@ creation   = ERC1967Proxy.creationCode || abi.encode(bootloader, init)
 account    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
 ```
 
-`getAddress(S0)` computes this even if a verifier is unavailable. Deployment checks key formats and uniqueness. No transport flag, chain ID, current signer list or destination code enters the formula. Chain ID **does** enter authorization. Cross-chain equality assumes the same deployment recipe and verifier semantics. Compiling a different factory or proxy can change the address. A future ERC should publish frozen creation bytecode and test vectors.
+`getAddress(S0)` computes this even if a verifier is unavailable. Deployment checks key formats and uniqueness. The chosen destination, transport, chain ID and subsequent signer list are absent from the per-account inputs. Chain ID **does** enter authorization. Cross-chain equality assumes the same deployment recipe and verifier semantics. Compiling a different registry, factory or proxy can change the address. The derivation formula is unchanged, but this build has new bytecode and a new test vector. A future ERC should publish frozen creation bytecode and test vectors.
 
 ### Prototype vector
 
@@ -29,59 +31,101 @@ These are local test values for this build, with no claim of public deployment. 
 | Input or result | Value |
 | --- | --- |
 | Deterministic deployer | `0x4e59b44847b379578588920cA78FbF26c0B4956C` |
-| Factory init code hash | `0xc896f2446eddcb63d18dcb037ea07d243f99e314af0698d643a16ca5d5d4878c` |
-| Factory | `0xF36C392a077Ad02DF8Dc1869177b69769FD41042` |
-| Bootloader | `0xc5576576921c279C47431724f1F7D1E02c5A932f` |
-| Single leanSPHINCS verifier | `0x0F65431c46a29c4c17A367a7Cfb0E7122D49AD58` |
+| Destination registry | `0x9883E3200DC78d5fe8697545d12d096805D8e9b7` |
+| Factory init code hash including constructor argument | `0xf014375a9bcde057dcf91f954c7386717848a3d771ac1929996c521548201626` |
+| Factory | `0xe8dAd1666271B6AB05b92Ee058546a99BF79ff80` |
+| Bootloader | `0x4E40940BB2f4c42BBA195fc984C30A259AE41BB9` |
+| Single leanSPHINCS verifier | `0x14ad29cBd069A752b878AD6596c30B7e05A1c22c` |
 | Key for address calculation only | 36 repetitions of byte `0x11` |
-| Expected account | `0xED04d87F8fcEF36C0d197930b250E6368984913d` |
+| Expected account | `0x9b074b2a7DEB46bF7d35FD97B99e8Fc98aC4f319` |
 
 ### What rotation means on another chain
 
-Suppose Alice derives an address from key A, deploys on chain X and replaces A with B. On X, only B authorizes further Bootloader updates. The wallet must retain the **public** configuration A to rediscover the address. Recomputing from B yields a different account.
+Suppose Alice derives an address from key A, deploys on chain X and replaces A with B. On X, B authorizes further Bootloader updates. The wallet must retain the **public** configuration A to rediscover the address. Recomputing from B yields a different account.
 
 On chain Y, where this address remains undeployed, A still controls first use. B has no authority there. Anyone who obtains A can initialize and control the address on Y, including assets sent there before deployment. Losing A can strand those assets. Signatures bound to X cannot rotate Y. The same issue applies to chains where A remains active. A wallet should track deployment and rotation per chain, protect initial keys while still needed, and avoid funding addresses whose local authority is uncertain. Global revocation would require an additional trust or synchronization mechanism.
 
-## Two independent updates
+## Separate updates and credential rules
 
 ```solidity
 function updateSigners(LeanAccount.Signer[] calldata next) external;
 function updateImplementation(address next, bytes calldata initData) external;
 ```
 
-Both are callable only by the account itself. The former replaces the complete ordered list. The latter checks the destination's ERC-1822 UUID, installs code, and optionally delegatecalls the supplied initializer. With empty initializer data, the destination must expose the same signer list through `signers()`. A UUID and matching getter cannot prove that the new code enforces the same policy. An upgrade grants full control of the account to that code.
+Both selectors are self-only. An authenticated self-call can invoke either selector directly. [BootloaderCalls](src/BootloaderCalls.sol) encodes the same calls for the other routes.
 
-For one authorization covering both, encode **two calls**, signer replacement first, code update last. `executeUpdates(uint256 nonce, bytes[] calls)` accepts either individual call or exactly this pair. It cannot send arbitrary calls. All routes reuse the same two self-call functions. A failure of either call reverts the entire pair. Two separate transactions or SENDER frames do not give that guarantee.
+- `updateSigners((address,bytes)[])` replaces the ordered Lean list. All current signers must authorize the transition. The bundle uses one big-endian uint16 length and raw signature per signer. The pinned Lean checks reject empty lists, duplicate entries and malformed keys. Identical 20-byte keys cannot appear twice under different verifiers.
+- `updateImplementation(address,bytes)` takes the exact target and mandatory initializer bytes.
+- `executeUpdates(uint256 nonce,bytes[] calls)` accepts one selector, or **signers first, implementation last**. It cannot contain application calls. One authorization covers both calls. Each successful transition increments the account epoch once, so a pair increments twice. Any failure, including an initializer revert after writing the implementation slot, unwinds both.
+- A newly added reusable key proves possession by signing `keyProofHash(keccak256(abi.encode(next)), index)`. Use [BootloaderCalls.signers](src/BootloaderCalls.sol) to append `abi.encode(bytes[] proofs)` to the ordinary signer calldata without changing its selector. Proofs are raw verifier signatures in list order. Use empty entries for retained and one-time keys. Omit the suffix when no proof is required. Pass these exact bytes to `BootloaderCalls.single` or `BootloaderCalls.pair`.
+- A one-time credential uses the deployment's specific `OneTimeVerifier` address and a Lean 20-byte ECDSA key. Each old one-time address is retired on replacement. Bootloader rejects reinstalling it, including through the reusable 20-byte verifier. An implementation-only change with an active one-time key is rejected. A new one-time key must stay undisclosed, so it supplies no proof. Wallets must verify fresh-key derivation and availability before signing.
+- The permanent spent-address mapping is scoped by proxy at `bootloader.storage.RetiredECDSA`. Only the explicitly designated keys are marked. Reusable keys can be retained or restored. The monotonic epoch prevents an older signed request from becoming valid when the list returns to an earlier value.
+
+An account nonce or spent-key registry only records committed state on this chain. It cannot detect key exposure through dropped operations, orphaned blocks, a different chain or off-chain signing. Use distinct one-time key streams and track exposures independently. The [initial authority on undeployed chains](README.md#what-rotation-means-on-another-chain) is unchanged.
+
+### Encoding example
 
 ```solidity
-bytes memory keys = abi.encodeCall(Bootloader.updateSigners, nextSigners);
-bytes memory code = abi.encodeCall(Bootloader.updateImplementation, (nextCode, ""));
-bytes memory keysOnly = BootloaderCalls.single(nonce, keys);
-bytes memory codeOnly = BootloaderCalls.single(nonce, code);
-bytes memory together = BootloaderCalls.both(nonce, nextSigners, nextCode, "");
+// One authorization from all current signers, with the application kept separate.
+uint256 epoch = account.updateNonce();
+bytes memory keys = BootloaderCalls.signers(next, proofs);
+bytes memory code = abi.encodeCall(Bootloader.updateImplementation, (destination, init));
+bytes memory signersOnly = BootloaderCalls.single(epoch, keys);
+bytes memory implementationOnly = BootloaderCalls.single(epoch, code);
+bytes memory both = BootloaderCalls.pair(epoch, keys, destination, init);
 ```
 
-The initial `updateNonce()` is zero. Each successful individual transition increments it once, including direct self-calls. The pair consumes two increments. This nonce is independent of EntryPoint's nonce. Once the proxy leaves Bootloader, the destination defines further upgrades and authority.
+## ERC-4337
 
-## Authorization and failure semantics
+For first use, set `initCode = factoryAddress || abi.encodeCall(factory.createAccount, (initialSigners))`. [EndToEnd.t.sol](test/EndToEnd.t.sol) exercises deployment, rotation of an initial one-time key and a failed application in a single UserOperation. [BootSetup.sol](test/BootSetup.sol) constructs the first digest independently, before the account exists.
 
-In the table, `execution` means the full ABI encoding of `executeUpdates(nonce, calls)`. The [encoding helpers](src/BootloaderCalls.sol) and [tests](test/Bootloader.t.sol) show the exact bytes. Signers authorize the complete batch under the current policy before either update runs.
+For persistence, put the optional application in `userOp.callData` using the **destination** ABI. Use zero bytes for no application. Even an encoded empty batch causes dispatch, so Bootloader rejects it. The account parses the following versioned bytes in `userOp.signature`.
 
-| Route | What authorizes the call | What happens on failure |
+```text
+"BL01" || uint32_be(execution.length) || execution || currentSignerBundle
+execution = abi.encodeCall(executeUpdates, (epoch, orderedUpdates))
+state = keccak256(abi.encode(currentImplementation, epoch, currentSigners))
+```
+
+Use `validationUpdateHash(entryPoint.getUserOpHash(op), execution)` and [BootloaderCalls.validationSignature](src/BootloaderCalls.sol). The EntryPoint hash excludes the signature envelope. Every current signer signs a digest covering that hash and the exact execution bytes. EIP-712 uses name `Bootloader`, version `1`, current chain ID and proxy address. See the [exact type strings](src/Bootloader.sol) and [key-proof type](src/LeanAuth.sol).
+
+During validation the trusted v0.9 EntryPoint calls the proxy. Bootloader checks the current signatures, applies the signed updates, checks the destination and follow-up ABI, and returns validation data. No application executes in validation. A failure reverts the complete update. During execution EntryPoint sends only the original application calldata. The update cannot run a second time.
+
+For a standalone execution-phase update, place the encoded `executeUpdates` in `callData` and use Lean-framed signatures over `executionHash(userOpHash)` with reusable authorities. An application batch can also be the entire payload. Never rely on a self-call inside a reverting application batch to preserve an update. One-time authority and introducing one-time keys require the validation route in ERC-4337. A failed execution-phase update can consume EntryPoint's nonce and fees while leaving the account epoch unchanged.
+
+### Destination contract
+
+[Destinations.sol](src/Destinations.sol) creates an immutable set of reviewed contracts. The prototype rejects other implementation targets and setup calls. This deliberately restricts upgrades on every Bootloader route. A UUID alone cannot make arbitrary delegatecalled code safe in validation.
+
+| Destination | Required setup | Follow-up in the same operation |
 | --- | --- | --- |
-| ERC-4337 execution | `callData = execution`. Sign EntryPoint's `userOpHash`. Validation records the exact calldata hash in transient storage. | EntryPoint can catch a failed execution. The updates roll back. Deployment, the EntryPoint nonce and gas charges can remain. |
-| ERC-4337 validation | Empty `callData`. Sign `ValidationUpdate(userOpHash, execution)`. Put the execution and signatures in the envelope below. | A failed update reverts validation. **A successful validation update persists if a later execution reverts and EntryPoint catches it.** Reverting the whole bundle rolls it back. |
-| Authenticated self-call | The account calls an update directly or calls `executeUpdates` once for the pair. | The failing call reverts. The outer caller determines whether to propagate the failure. |
-| Explicit signature | Any relayer calls `executeWithSignature(execution, deadline, signatures)` with valid `SignedUpdate` authorization. | Reverts on expiration, invalid authorization, stale nonce or failed transition. No update nonce is consumed. `deployWithSignature` also rolls back creation. |
+| Bootloader or identical runtime including immutable dependencies | No initializer. Shares retirement and counter storage. | ERC-7821 `execute` in batch mode, or batch with opData equal to ASCII `APP1` |
+| [LeanAccount](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895) | No initializer. Only reusable keys may remain. | `execute(address,uint256,bytes)` or `executeBatch(Call[])` |
+| [leekt/BunkerAccount](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665) | Pair with a fresh one-time list and `initialize(address,address)`. One or two keys, unused second slot zero. | Same ERC-7821 batch as Bootloader |
+| [Yoav's SimpleBunkerModeAccount](https://github.com/yoavw/bunker_mode_account/tree/5a74bbea54e0e26a94560944faceb63568421fc3) | Pair with a fresh one-time list and `initialize(address[])`. | `rotateAndExecute(address,Call[])` with an installed key in the ignored first argument |
 
-EntryPoint v0.9 skips an empty execution payload. The validation route deliberately has no second call into the new implementation. Later operations in that bundle can already see the new authority. A pending Bootloader execution blocks another validation on that account until execution runs or the transaction ends. [Bundle tests](test/Bundle.t.sol) exercise each rollback boundary. Public mempool acceptance and arbitrary destination initializers remain subject to [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562).
+Both Bunker initializers must match the exact new list. **Choosing either Bunker intentionally changes the destination to independent rotating ECDSA authority.** The pre-switch N-of-N policy still authorizes the full transition. The first follow-up runs under that authorization. It does not run destination validation or rotate the new keys. Subsequent operations use the real destination's nonce, signature and rotation rules. Both destinations are tested through their next rotation. Multiple new keys enable any one key to act and discard any previous PQ requirement. There is no generic return migration. Unmodified Lean and Bunker code cannot enforce Bootloader's spent registry, and Bunker rotations leave the Lean list stale.
 
-### Wire format
+**leekt nonce constraint.** That account accepts a primary signer only at sequence zero on the EntryPoint nonce key derived from its address. Bootloader checks each incoming lane with `getNonce` and rejects a migration that would consume an incoming lane itself. EntryPoint updates the operation nonce after account validation. This check needs a deployed v0.9 EntryPoint. It also means the leekt handoff during validation requires direct bundle submission or a permissive mempool. [ERC-7562 OP-054](https://eips.ethereum.org/EIPS/eip-7562#contract-creation) forbids this `getNonce` call in standard public validation. Signed and SENDER handoffs can perform it outside ERC-4337 validation.
 
-- The ordered Lean signature bundle is `uint16_be(length) || signature` per signer, with no trailing bytes. Every signer is required. ECDSA signs the digest directly. leanSPHINCS signs the digest followed by four zero bytes.
-- For validation only, set `userOp.signature = uint32_be(execution.length) || execution || signatureBundle`. EntryPoint excludes the signature field from its hash, so the typed authorization explicitly commits to both the hash and the execution.
-- EIP-712 uses name `Bootloader`, version `1`, chain ID and the proxy as verifying contract. Exact types are `ValidationUpdate(bytes32 userOpHash,bytes execution)` and `SignedUpdate(bytes execution,uint256 deadline)`. The nonce is inside `execution`. The deadline is an inclusive Unix timestamp. Use `validationUpdateHash` or `signedUpdateHash` on deployed accounts.
-- For first use through [ERC-4337](https://eips.ethereum.org/EIPS/eip-4337), set `initCode = factory(20 bytes) || abi.encodeCall(factory.createAccount, (S0))`. Only v0.9 SenderCreator can call that function. For signed first use, a relayer calls `factory.deployWithSignature(S0, execution, deadline, signatures)` using the predicted proxy in the domain.
+### Bundles and rollback
+
+| Situation | Result |
+| --- | --- |
+| Signed validation update followed by a reverting or gas-exhausting application | EntryPoint reports unsuccessful execution. If the bundle settles, the requested changes, retirement, account epoch and EntryPoint nonce persist. |
+| Mandatory update fails | No partial update or optional action. A validation revert aborts the bundle. A standalone caller may catch a reverted account call. |
+| Later operation fails validation, manager hook reverts or outer transaction otherwise reverts | All changes in the reverted transaction roll back, including consumed authorizations. |
+| Direct signed or SENDER action reverts within its gas budget | The account emits `ApplicationResult(...,false)` and returns false. A caller that subsequently reverts undoes the update. |
+
+EntryPoint validates the entire bundle before execution. Bootloader permits at most one pending nonempty dispatch per account. It binds calldata to the active UserOp hash in transient storage and verifies `getCurrentUserOpHash()` when Bootloader executes. A pending call blocks another validation or update under Bootloader. An update with empty calldata leaves no pending call, so the next operation can validate against the new policy. If a reverting execution restores a marker, it expires at transaction end. The transient marker never replaces the durable epoch or spent keys.
+
+The new implementation receives the original calldata. The two pinned Bunkers and Lean do not switch implementations during validation. A future destination supporting validation-time switching must honor the pending guard before switching and check the intended execution context. Bootloader cannot force arbitrary replacement code to cooperate. Signers must review calldata against the destination's real ABI. Self-targeting application calls are rejected.
+
+## Other routes
+
+- For signed first use without a bundler, call `factory.deployWithSignature(initial, execution, deadline, signatures)`. The predicted proxy is the verifying contract. An invalid signature or update rolls back deployment.
+- `executeWithSignature(execution, deadline, signatures)` keeps the standalone route. Use `signedUpdateHash`. For a bounded action use `executeWithAction` with signatures over `tryHash`. The `UpdateAndTry` type binds failure isolation, executor, redeemer, target, value, gas limit, data and deadline. The account forwards bounded gas without copying returndata. Insufficient outer gas, authorization errors and failed initializers remain fatal.
+- The [ERC-7710 manager](src/UpdateManager.sol) accepts `redeemDelegations` with ERC-7579 single TRY mode. A context encodes one `Permission` and the corresponding execution is `target(20) || value(32) || data`. Sign for this manager and the actual redeemer. The update and its optional action belong to **one** permission. Another failed redemption or a reverting after-hook can unwind the entire transaction. Raw ERC-1271 requests return invalid and consume nothing. Tests cover this narrow manager. Interoperability with third-party managers is unverified.
 
 ## First use with Frames
 
@@ -90,22 +134,16 @@ The [pinned EIP-8141 draft](https://github.com/ethereum/EIPs/blob/7dbd3287/EIPS/
 1. Set the transaction sender to `getAddress(S0)`. Provide a PROOF frame for each initial key over the transaction signature hash.
 2. A DEFAULT frame from the draft protocol address `0xaa` calls `factory.deployForFrame(S0)`. This only installs the fixed proxy and initial keys. Omit it for an existing account.
 3. A VERIFY frame calls `verifyFrame()` on the proxy. The pinned Lean logic checks all current claims and approves the allowed scope. It writes no signer or implementation state.
-4. A SENDER frame can call either update or the atomic pair at the proxy. Failure here rolls back that call. Deployment and successful verification can survive. A failed VERIFY invalidates the transaction.
+4. A single final SENDER frame targets the proxy. Call an update or `executeUpdates` for mandatory changes alone. Use `updateAndTry(execution,action)` to isolate an optional action in the same frame. A failed update cannot then be followed by an unguarded SENDER call. Failure here rolls back that call. Deployment and successful verification can survive. A failed VERIFY invalidates the transaction.
 
-No 4337 operation or bundler participates. [Frames tests](test/Frames.t.sol) use real ECDSA and leanSPHINCS proofs with an instruction model and simulated protocol callers. The model supplies the hash and approval context. It does not test network admission, transaction encoding, fee accounting or a live client.
-
-## Interoperability
-
-- [LeanAccount](https://github.com/ethereum/lean-account/tree/9b9fda777ffcbdd70bfe8a6920f2debe82c12895) shares the ERC-7201 signer layout and all-of signature policy. An implementation-only switch uses empty initializer data. [LeanAuth.sol](src/LeanAuth.sol) isolates storage, signature parsing and draft frame verification. The initial ABI remains part of the address commitment.
-- [Yoav's SimpleBunkerModeAccount](https://github.com/yoavw/bunker_mode_account/tree/5a74bbea54e0e26a94560944faceb63568421fc3) uses independent, rotating ECDSA keys. **Moving from all-of to any-of changes policy and drops PQ protection.** The explicit `bunkerAnyOf` helper requires a fresh list of Lean ECDSA keys. It encodes the signer update and Bunker's `initialize(address[])` in the same batch. It rejects other verifier types. Every old signer must approve the change. Afterwards any one active Bunker key can authorize and rotate. Freshness is the wallet's responsibility.
-- Bunker uses separate storage. Its rotations leave the Lean list stale. Reinstalling Lean or Bootloader without reconciling that storage could reactivate retired keys. This prototype demonstrates a one-way transition. Only sign an audited destination and exact initializer. Arbitrary nonempty initializer data can change authority or leave an account uninitialized.
+No 4337 operation or bundler participates. [First-use tests](test/Frames.t.sol) and [failure tests](test/FrameUpdates.t.sol) use real ECDSA and leanSPHINCS proofs with an instruction model and simulated protocol callers. The model supplies the hash and approval context. It does not test network admission, transaction encoding, fee accounting or a live client.
 
 ## Reproduce
 
 Use Foundry, Solidity 0.8.28 and Cancun. The standalone review archive includes the required source files. In that archive skip the three Git commands. From a Git checkout, fetch the pinned dependencies first.
 
 ```sh
-git submodule update --init lib/lean-account lib/bunker
+git submodule update --init lib/lean-account lib/bunker lib/leekt-bunker lib/oz-bunker
 git -C lib/lean-account submodule update --init
 git -C lib/bunker submodule update --init contracts/lib/openzeppelin-contracts
 forge fmt --check
@@ -113,12 +151,19 @@ forge test -vv
 forge build --sizes
 ```
 
-[Deploy.s.sol](script/Deploy.s.sol) reproduces the factory via the deterministic deployer. The high test gas limit accommodates the in-EVM test signer. It is unrelated to the on-chain verification cost.
+[Deploy.s.sol](script/Deploy.s.sol) reproduces the factory via the deterministic deployer. The script deploys shared code only. The high test gas limit accommodates the in-EVM test signer. It is unrelated to the on-chain verification cost.
 
-## Questions for ERC review
+## Source reuse and verification
 
-1. Should the address commit to verifier addresses or standardized scheme identifiers? How should a chain establish equivalent verifier semantics?
-2. Should an initial key remain authoritative on undeployed chains indefinitely? What additional trust is acceptable for revocation?
-3. Should a destination declare a policy identifier and prove signer continuity? How should wallets present a deliberate change from all-of to any-of?
+The reference pin is [leekt/BunkerAccount at 9d0fc01](https://github.com/leekt/BunkerAccount/tree/9d0fc019f67894c7b1d5c9f72e83bbba17116665). The submodule pins the upstream main commit used for this prototype.
 
-This prototype trusts canonical EntryPoint v0.9 at its fixed address wherever code is present, the pinned draft instructions on Frames chains, the selected verifiers and the destination code. Verify those assumptions on each chain. Signer updates check key format and do not require proof of possession. An unusable key can lock an all-of account. There is no universal recovery, remote key synchronization or security audit.
+| Upstream functions | Reuse |
+| --- | --- |
+| [`BunkerAccount._validatePrimaryUserOp`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/src/BunkerAccount.sol#L114) | Adapted parse, authenticate, verify and commit sequence in `Bootloader._validate`. Bootloader writes the actual proxy slot and uses all current signers. |
+| [`MigrationValidator.validateUserOp`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/src/modules/MigrationValidator.sol#L176), `setSigner`, `isSignerUsed` | Adapted persistent used-signer checks in `LeanAuth._replace` and `isRetired`. The proxy scopes the mapping. |
+| [`AccountBase._validateUserOp`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/src/AccountBase.sol#L128), `updatePostBunkerSigner`, `execute` | Adapted per-operation validation and dispatch guard in `_validate`, `_consumeExecution` and `execute`. |
+| [`BatchExecutionLib.hasExecuteSelector`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/src/lib/BatchExecutionLib.sol#L10), `parseBatchOpData`, `executeBatchCalldata`, `executeBatchOpDataCalldata` | Imported directly. Bootloader also checks canonical nested ABI and keeps updates outside the calls. |
+| [`TransientAuthLib.mark`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/src/lib/TransientAuthLib.sol#L20), `isAuthorized`, `currentUserOpHash` | Imported directly. |
+| [`BunkerAccountEntryPointTest._handleTwo`](https://github.com/leekt/BunkerAccount/blob/9d0fc019f67894c7b1d5c9f72e83bbba17116665/test/BunkerAccountEntryPoint.t.sol#L241), `test_executionRevertRetainsRotation_andBundleRevertRollsBack`, `test_modifiedNextAuthOrCallDataInvalidatesSignature`, `test_bundleRollbackUndoesTerminalMigration`, `test_updatePostBunkerSignerBlockedForBundledBunkerRotation`, `test_postBunkerUpdateAllowedInSubsequentOpAfterDedicatedMigration` | Ported scenarios in [Persistence](test/Persistence.t.sol), [Boundary](test/Boundary.t.sol) and [Authorization](test/UpdateAuthorization.t.sol). Bootloader rejects unsafe mixed bundles during validation. |
+
+[BootSetup](test/BootSetup.sol) deploys the real [EntryPoint v0.9.0](https://github.com/eth-infinitism/account-abstraction/tree/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410) using its constructor at the canonical address. Tests run local `handleOps` and decode `UserOperationEvent`. The isolated marker unit tests substitute the current-hash getter. No public bundler, ERC-7562 trace checker or live network was used. The test fixture uses generous verification gas, especially for PQ signatures. On each chain, verify the code at the fixed EntryPoint address and the deployed verifier contracts before use. Test success does not establish public mempool eligibility, production gas limits or deployed bytecode equivalence.

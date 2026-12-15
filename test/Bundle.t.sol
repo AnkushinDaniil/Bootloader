@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BootSetup} from "./Bootloader.t.sol";
+import {BootSetup} from "./BootSetup.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
@@ -12,7 +12,7 @@ contract BundleTest is BootSetup {
     ///      the very same handleOps. Its signature is a plain Lean signature.
     function _bundle(uint256 key) private view returns (PackedUserOperation[] memory ops) {
         ops = new PackedUserOperation[](2);
-        ops[0] = _operation(BootloaderCalls.both(0, _list(bob), address(implementation), ""), true, aliceKey);
+        ops[0] = _operation(BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), ""), true, aliceKey);
         ops[1] = _pay(LeanAccount(payable(address(account))), 1 ether);
         ops[1].nonce = 1;
         ops[1].signature = _sig(key, entryPoint.getUserOpHash(ops[1]));
@@ -54,7 +54,7 @@ contract BundleTest is BootSetup {
     }
 
     function testExecutionFailureOnlyConsumesEntryPointNonce() public {
-        bytes memory invalid = BootloaderCalls.both(0, _list(bob), address(ecdsaVerifier), "");
+        bytes memory invalid = BootloaderCalls.pair(0, _proven(bob, bobKey), address(ecdsaVerifier), "");
         _handle(_operation(invalid, false, aliceKey));
         assertEq(_target(), address(boot));
         assertEq(entryPoint.getNonce(address(account), 0), 1);
