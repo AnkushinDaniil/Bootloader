@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {UpdateManager} from "../src/UpdateManager.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
@@ -44,14 +43,14 @@ contract ActionsTest is BootSetup {
     }
 
     function testDirectSignedActionGasExhaustionAfterUpgrade() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit());
         Bootloader.Action memory action = _action(abi.encodeCall(app.exhaust, ()));
         bytes memory sig = _permit(change, action, address(this), aliceKey);
         vm.expectCall(address(app), abi.encodeCall(app.exhaust, ()), 1);
         assertFalse(account.executeWithAction{gas: 600000}(change, address(this), action, DEADLINE, sig));
         assertEq(_target(), address(implementation));
         assertEq(_epoch(), 2);
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertMapped(address(account), _list(bob));
     }
 
     function testOnlySignedActionAuthorizedIncludingGasAndDeadline() public {
@@ -127,7 +126,7 @@ contract ActionsTest is BootSetup {
         manager.redeemDelegations(contexts, modes, executions);
         assertTrue(account.isRetired(bob));
         assertEq(_epoch(), 2);
-        _assertSigners(LeanAccount(payable(address(account))), _once(address(0xcafe)));
+        _assertNative(address(account), _once(address(0xcafe)));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
         manager.redeemDelegations(contexts, modes, executions);
     }
@@ -143,7 +142,7 @@ contract ActionsTest is BootSetup {
         assertEq(app.hits(), 0);
         assertEq(_epoch(), 1);
         assertFalse(account.isRetired(bob));
-        _assertSigners(LeanAccount(payable(address(account))), _once(bob));
+        _assertNative(address(account), _once(bob));
     }
 
     function test7710SecondRedemptionFailureRollsBackFirst() public {
@@ -166,7 +165,7 @@ contract ActionsTest is BootSetup {
         assertEq(app.hits(), 0);
         assertEq(_epoch(), 1);
         assertFalse(account.isRetired(bob));
-        _assertSigners(LeanAccount(payable(address(account))), _once(bob));
+        _assertNative(address(account), _once(bob));
     }
 
     function test7710ManagerDelegateModeAndCalldataBound() public {

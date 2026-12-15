@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LeektBunkerHandoff, YoavBunkerHandoff} from "../src/handoffs/BunkerHandoffs.sol";
+
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {BunkerAccount} from "leekt/BunkerAccount.sol";
 import {BATCH_MODE} from "leekt/Constants.sol";
 import {SimpleBunkerModeAccount} from "bunker/SimpleBunkerModeAccount.sol";
@@ -27,16 +28,16 @@ contract PersistenceTest is BootSetup {
         assertEq(_target(), address(boot));
         assertEq(_epoch(), 2);
         assertTrue(account.isRetired(bob));
-        _assertSigners(LeanAccount(payable(address(account))), _once(next));
+        _assertNative(address(account), _once(next));
     }
 
     function testImplementationOnlyRevertRetainsReusableKey() public {
-        bytes memory change = _single(_implementation(address(implementation), ""));
+        bytes memory change = _single(_implementation(address(leanHandoff), _leanInit()));
         vm.expectCall(address(app), abi.encodeCall(app.fail, ()), 1);
         _receipt(_validated(change, _lean(abi.encodeCall(app.fail, ())), aliceKey), false);
         assertEq(_epoch(), 1);
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertMapped(address(account), _list(alice));
         PackedUserOperation memory op = _op(address(account), "", _lean(abi.encodeCall(app.run, ())));
         op.signature = _sig(aliceKey, entryPoint.getUserOpHash(op));
         _receipt(op, true);
@@ -44,16 +45,16 @@ contract PersistenceTest is BootSetup {
     }
 
     function testBothRevertRetainsCodeKeysAndNonces() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit());
         vm.expectCall(address(app), abi.encodeCall(app.fail, ()), 1);
         _receipt(_validated(change, _lean(abi.encodeCall(app.fail, ())), aliceKey), false);
         assertEq(_epoch(), 2);
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertMapped(address(account), _list(bob));
     }
 
     function testApplicationOutOfGas() public {
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit());
         PackedUserOperation memory op = _validated(change, _lean(abi.encodeCall(app.exhaust, ())), aliceKey);
         op.accountGasLimits = bytes32((uint256(600000) << 128) | 100000);
         _authorize(op, change, aliceKey);
@@ -61,17 +62,17 @@ contract PersistenceTest is BootSetup {
         _receipt(op, false);
         assertEq(_epoch(), 2);
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertMapped(address(account), _list(bob));
     }
 
     function testUpdateOnlyReallySkipsExecution() public {
-        bytes memory change = _single(_implementation(address(implementation), ""));
+        bytes memory change = _single(_implementation(address(leanHandoff), _leanInit()));
         _receipt(_validated(change, "", aliceKey), true);
         assertEq(_target(), address(implementation));
     }
 
     function testLeektBunkerActualInitializeExecuteAndRotate() public {
-        address target = address(new BunkerAccount());
+        address target = address(new LeektBunkerHandoff(boot));
         bytes memory init = abi.encodeCall(BunkerAccount.initialize, (bob, address(0)));
         bytes memory change = BootloaderCalls.pair(0, _fresh(bob), target, init);
         bytes memory application =
@@ -100,7 +101,7 @@ contract PersistenceTest is BootSetup {
     }
 
     function testYoavActualInitializeExecuteAndRotate() public {
-        SimpleBunkerModeAccount yoav = new SimpleBunkerModeAccount(entryPoint);
+        SimpleBunkerModeAccount yoav = new YoavBunkerHandoff(boot);
         address[] memory owners = new address[](1);
         owners[0] = bob;
         bytes memory init = abi.encodeCall(SimpleBunkerModeAccount.initialize, owners);

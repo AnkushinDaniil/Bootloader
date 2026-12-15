@@ -8,6 +8,7 @@ gas_limit = "18446744073709551615"
 memory_limit = 1073741824
 bytecode_hash = "none"
 auto_detect_remappings = false
+fs_permissions = [{access = "read", path = "./test/fixtures"}]
 remappings = [
   "lib/leekt-bunker/src/:@openzeppelin/contracts/=lib/oz-bunker/contracts/",
   "leekt/=lib/leekt-bunker/src/",

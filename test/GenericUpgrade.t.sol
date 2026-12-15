@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IVerifier} from "lean/src/IVerifier.sol";
+import {Signer} from "../src/Signer.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {IAccountExecute} from "account-abstraction/interfaces/IAccountExecute.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
-import {BootSetup} from "./BootSetup.sol";
+import {BootSetup, ILegacyAccount} from "./BootSetup.sol";
 
 /// @dev An unrelated UUPS destination with no Bootloader getters or batch ABI.
 /// This fixture exercises only the handoff and the first EntryPoint dispatch.
@@ -81,7 +82,7 @@ contract GenericUpgradeTest is BootSetup {
         assertEq(_target(), address(boot));
         assertEq(_epoch(), 0);
         assertEq(vm.load(address(account), bytes32(0)), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
         assertEq(app.hits(), 0);
     }
@@ -97,23 +98,25 @@ contract GenericUpgradeTest is BootSetup {
     }
 
     function testSetupCannotChangeLeanSignersDuringImplementationOnlyUpdate() public {
-        LeanAccount.Signer[] memory list = new LeanAccount.Signer[](2);
+        Signer[] memory list = new Signer[](2);
         list[0] = _list(alice)[0];
         list[1] = _list(bob)[0];
         account = Bootloader(payable(_deployBoot(list)));
         vm.deal(address(account), 1 ether);
 
         // Lean's removeSigner would succeed under the initializer's self-call.
-        bytes memory init = abi.encodeCall(LeanAccount.removeSigner, (list[0].verifier, list[0].key));
-        bytes memory change = _single(_implementation(address(implementation), init));
+        address raw = implementation;
+        bytes memory init =
+            abi.encodeCall(ILegacyAccount.removeSigner, (IVerifier(address(list[0].verifier)), list[0].key));
+        bytes memory change = _single(_implementation(raw, init));
         PackedUserOperation memory op = _validated(change, _lean(abi.encodeCall(app.run, ())), aliceKey);
         bytes32 hash = account.validationUpdateHash(entryPoint.getUserOpHash(op), change);
         op.signature = bytes.concat(op.signature, _sig(bobKey, hash));
-        vm.expectCall(address(implementation), init, 1);
+        vm.expectCall(raw, init, 1);
         vm.expectCall(address(app), abi.encodeCall(app.run, ()), 0);
         _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidImplementation.selector));
         _handle(op);
-        _assertSigners(LeanAccount(payable(address(account))), list);
+        _assertNative(address(account), list);
         assertEq(_target(), address(boot));
         assertEq(_epoch(), 0);
         assertEq(entryPoint.getNonce(address(account), 0), 0);

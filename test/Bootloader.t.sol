@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {YoavBunkerHandoff} from "../src/handoffs/BunkerHandoffs.sol";
+import {LeanAuth} from "../src/LeanAuth.sol";
+import {LeanHandoff} from "../src/handoffs/LeanHandoff.sol";
+import {Signer} from "../src/Signer.sol";
 import {BootSetup} from "./BootSetup.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
@@ -15,10 +18,12 @@ contract BootloaderTest is BootSetup {
         address predicted = deployer.getAddress(_list(alice));
         assertEq(predicted, address(account));
         assertNotEq(predicted, deployer.getAddress(_list(bob)));
-        _signed(BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), ""), aliceKey);
+        _signed(BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit()), aliceKey);
         assertEq(_deployBoot(_list(alice)), predicted);
+        vm.prank(address(0xaa));
+        assertEq(deployer.createAccount(_list(alice)), predicted);
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(predicted)), _list(bob));
+        _assertMapped(predicted, _list(bob));
     }
 
     function testCounterfactualSignatureDeployment() public {
@@ -27,8 +32,34 @@ contract BootloaderTest is BootSetup {
         deployer.createAccount(_list(bob));
         bytes memory execution = BootloaderCalls.single(0, _code());
         uint256 deadline = block.timestamp + 1 days;
+        bytes32 digest = _firstUpdateDigest(predicted, execution, deadline);
+        bytes memory wrong = _sig(aliceKey, digest);
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        deployer.createAndMigrate(_list(bob), execution, deadline, wrong);
+        assertEq(predicted.code.length, 0);
+        bytes memory invalid = BootloaderCalls.single(0, _implementation(address(leanHandoff), ""));
+        bytes memory approval = _sig(bobKey, _firstUpdateDigest(predicted, invalid, deadline));
+        vm.expectRevert(LeanHandoff.InvalidInitialization.selector);
+        deployer.createAndMigrate(_list(bob), invalid, deadline, approval);
+        assertEq(predicted.code.length, 0);
+
+        bytes memory signature = _sig(bobKey, digest);
+        address deployed = deployer.createAndMigrate(_list(bob), execution, deadline, signature);
+        assertEq(predicted, deployed);
+        account = Bootloader(payable(deployed));
+        vm.expectRevert(LeanAuth.AlreadyInitialized.selector);
+        deployer.createAndMigrate(_list(bob), execution, deadline, signature);
+        assertEq(_target(), address(implementation));
+        _assertMapped(deployed, _list(bob));
+    }
+
+    function _firstUpdateDigest(address predicted, bytes memory execution, uint256 deadline)
+        private
+        view
+        returns (bytes32)
+    {
         bytes32 state = keccak256(abi.encode(address(boot), uint256(0), _list(bob)));
-        bytes32 digest = _initialDigest(
+        return _initialDigest(
             predicted,
             keccak256(
                 abi.encode(
@@ -39,15 +70,6 @@ contract BootloaderTest is BootSetup {
                 )
             )
         );
-        bytes memory wrong = _sig(aliceKey, digest);
-        vm.expectRevert(Bootloader.InvalidSignature.selector);
-        deployer.deployWithSignature(_list(bob), execution, deadline, wrong);
-        assertEq(predicted.code.length, 0);
-        address deployed = deployer.deployWithSignature(_list(bob), execution, deadline, _sig(bobKey, digest));
-        assertEq(predicted, deployed);
-        account = Bootloader(payable(deployed));
-        assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(deployed)), _list(bob));
     }
 
     function testCounterfactualDeploymentAndValidationUpgrade() public {
@@ -61,7 +83,7 @@ contract BootloaderTest is BootSetup {
         _handle(op);
         account = Bootloader(payable(predicted));
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(predicted)), _list(bob));
+        _assertMapped(predicted, _list(bob));
     }
 
     function testAllRoutesAndUpdateCombinations() public {
@@ -69,7 +91,7 @@ contract BootloaderTest is BootSetup {
             for (uint256 mode; mode < 3; ++mode) {
                 uint256 snapshot = vm.snapshotState();
                 bytes memory execution = mode == 2
-                    ? BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "")
+                    ? BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit())
                     : BootloaderCalls.single(0, mode == 0 ? _code() : _proven(bob, bobKey));
                 if (route < 2) _handle(_operation(execution, route == 1, aliceKey));
                 if (route == 2) _signed(execution, aliceKey);
@@ -79,15 +101,20 @@ contract BootloaderTest is BootSetup {
                     assertTrue(ok);
                 }
                 assertEq(_target(), mode == 1 ? address(boot) : address(implementation));
-                _assertSigners(LeanAccount(payable(address(account))), _list(mode == 0 ? alice : bob));
+                if (mode == 1) _assertNative(address(account), _list(bob));
+                else _assertMapped(address(account), _list(mode == 0 ? alice : bob));
                 assertTrue(vm.revertToState(snapshot));
             }
         }
     }
 
     function testNewLeanSignerCanSpendOldSignerCannot() public {
-        _handle(_operation(BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), ""), false, aliceKey));
-        PackedUserOperation memory op = _pay(LeanAccount(payable(address(account))), 1 ether);
+        _handle(
+            _operation(
+                BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit()), false, aliceKey
+            )
+        );
+        PackedUserOperation memory op = _pay(1 ether);
         bytes32 hash = entryPoint.getUserOpHash(op);
         op.signature = _sig(aliceKey, hash);
         _expectFailedOp("AA24 signature error");
@@ -98,9 +125,9 @@ contract BootloaderTest is BootSetup {
     }
 
     function testBunkerInitializationAndRotation() public {
-        SimpleBunkerModeAccount dest = new SimpleBunkerModeAccount(entryPoint);
+        SimpleBunkerModeAccount dest = new YoavBunkerHandoff(boot);
         (address coSigner, uint256 coKey) = makeAddrAndKey("co-signer");
-        LeanAccount.Signer[] memory keys = new LeanAccount.Signer[](2);
+        Signer[] memory keys = new Signer[](2);
         keys[0] = _list(alice)[0];
         keys[1] = _list(coSigner)[0];
         account = Bootloader(payable(_deployBoot(keys)));
@@ -142,7 +169,7 @@ contract BootloaderTest is BootSetup {
 
     function testHybridRealLeanSphincs() public {
         LeanSphincsSigner.Key memory key = _key("bootloader");
-        account = Bootloader(payable(_deployBoot(_hybridSigners(alice, key))));
+        account = Bootloader(payable(_deployBoot(_nativeHybrid(alice, key))));
         vm.deal(address(account), 1 ether);
         bytes memory execution = BootloaderCalls.single(0, _proven(bob, bobKey));
         PackedUserOperation memory op = _op(address(account), "", execution);
@@ -152,6 +179,6 @@ contract BootloaderTest is BootSetup {
         _handle(op);
         op.signature = _hybrid(aliceKey, key, hash);
         _handle(op);
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertNative(address(account), _list(bob));
     }
 }

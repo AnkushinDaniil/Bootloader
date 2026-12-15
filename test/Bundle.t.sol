@@ -3,7 +3,6 @@ pragma solidity ^0.8.28;
 
 import {BootSetup} from "./BootSetup.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 
@@ -12,8 +11,10 @@ contract BundleTest is BootSetup {
     ///      the very same handleOps. Its signature is a plain Lean signature.
     function _bundle(uint256 key) private view returns (PackedUserOperation[] memory ops) {
         ops = new PackedUserOperation[](2);
-        ops[0] = _operation(BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), ""), true, aliceKey);
-        ops[1] = _pay(LeanAccount(payable(address(account))), 1 ether);
+        ops[0] = _operation(
+            BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit()), true, aliceKey
+        );
+        ops[1] = _pay(1 ether);
         ops[1].nonce = 1;
         ops[1].signature = _sig(key, entryPoint.getUserOpHash(ops[1]));
     }
@@ -31,13 +32,13 @@ contract BundleTest is BootSetup {
         PackedUserOperation[] memory ops = _bundle(bobKey);
         // The second UserOperation validates with the new key, then attempts
         // an unaffordable transfer. EntryPoint catches that execution revert.
-        ops[1].callData = _pay(LeanAccount(payable(address(account))), 100 ether).callData;
+        ops[1].callData = _pay(100 ether).callData;
         ops[1].signature = _sig(bobKey, entryPoint.getUserOpHash(ops[1]));
         vm.prank(bundler, bundler);
         entryPoint.handleOps(ops, beneficiary);
         assertEq(recipient.balance, 0);
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertMapped(address(account), _list(bob));
         assertEq(entryPoint.getNonce(address(account), 0), 2);
     }
 
@@ -50,15 +51,15 @@ contract BundleTest is BootSetup {
         assertEq(_target(), address(boot));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
         assertEq(account.updateNonce(), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
     }
 
     function testExecutionFailureOnlyConsumesEntryPointNonce() public {
-        bytes memory invalid = BootloaderCalls.pair(0, _proven(bob, bobKey), address(ecdsaVerifier), "");
+        bytes memory invalid = BootloaderCalls.pair(0, _proven(bob, bobKey), address(boot.ecdsaVerifier()), "");
         _handle(_operation(invalid, false, aliceKey));
         assertEq(_target(), address(boot));
         assertEq(entryPoint.getNonce(address(account), 0), 1);
         assertEq(account.updateNonce(), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
     }
 }

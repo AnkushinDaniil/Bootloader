@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameModel, Secp256k1VerifierModel} from "lean/test/frame/FrameModel.sol";
+import {FrameLogic} from "../src/FrameLogic.sol";
+
+import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
 import {ModelInstructions} from "./Frames.t.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {LeanAuth} from "../src/LeanAuth.sol";
@@ -63,12 +65,12 @@ contract FrameUpdatesTest is BootSetup {
         Bootloader.Action memory action = Bootloader.Action(address(app), 0, 60000, abi.encodeCall(app.run, ()));
         _prove(change, action);
         vm.mockCall(helper, abi.encodePacked(uint8(1), uint256(9)), abi.encode(uint256(4)));
-        vm.expectRevert(Bootloader.InvalidFrame.selector);
+        vm.expectRevert(FrameLogic.InvalidFrame.selector);
         vm.prank(address(0xaa));
         account.verifyFrame();
         vm.clearMockedCalls();
         vm.mockCall(helper, abi.encodePacked(uint8(2), uint256(0), uint256(2)), abi.encode(address(app)));
-        vm.expectRevert(Bootloader.InvalidFrame.selector);
+        vm.expectRevert(FrameLogic.InvalidFrame.selector);
         vm.prank(address(0xaa));
         account.verifyFrame();
         assertFalse(model.senderApproved());

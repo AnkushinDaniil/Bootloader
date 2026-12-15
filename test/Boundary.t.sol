@@ -4,8 +4,6 @@ pragma solidity ^0.8.28;
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {BATCH_OPDATA_MODE} from "leekt/Constants.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {LeanAuth} from "../src/LeanAuth.sol";
@@ -26,7 +24,7 @@ contract BoundaryTest is BootSetup {
     function testReusableExecutionRouteStillWorks() public {
         _receipt(_ordinary(_single(_proven(bob, bobKey)), aliceKey), true);
         assertEq(_epoch(), 1);
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertNative(address(account), _list(bob));
         assertFalse(account.isRetired(alice));
     }
 
@@ -55,7 +53,7 @@ contract BoundaryTest is BootSetup {
     // Adapted from test_updatePostBunkerSignerBlockedForBundledBunkerRotation.
     function testPendingOldCallThenUpgradeRejectsWholeBundle() public {
         PackedUserOperation memory first = _ordinary(_batch(abi.encodeCall(app.run, ())), aliceKey);
-        bytes memory switchCode = _single(_implementation(address(implementation), ""));
+        bytes memory switchCode = _single(_implementation(address(leanHandoff), _leanInit()));
         PackedUserOperation memory second = _op(address(account), "", "");
         second.nonce = 1;
         _authorize(second, switchCode, aliceKey);
@@ -77,7 +75,7 @@ contract BoundaryTest is BootSetup {
         assertEq(_target(), address(other));
         PackedUserOperation memory second = _op(address(account), "", "");
         second.nonce = 1;
-        _authorize(second, _single(_implementation(address(implementation), "")), aliceKey);
+        _authorize(second, _single(_implementation(address(leanHandoff), _leanInit())), aliceKey);
         assertTrue(vm.revertToState(snapshot));
         _expectValidationRevert(1, abi.encodeWithSelector(Bootloader.PendingExecution.selector));
         _handleTwo(first, second);
@@ -87,7 +85,7 @@ contract BoundaryTest is BootSetup {
     }
 
     function testUpdateOnlyThenNewAuthorityExecutes() public {
-        bytes memory transition = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
+        bytes memory transition = BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit());
         PackedUserOperation memory first = _validated(transition, "", aliceKey);
         PackedUserOperation memory second = _afterLeanSwitch(bobKey);
         _handleTwo(first, second);
@@ -121,12 +119,12 @@ contract BoundaryTest is BootSetup {
         assertEq(_epoch(), 1);
         assertEq(entryPoint.getNonce(address(account), 0), 2);
         assertEq(app.hits(), 1);
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertNative(address(account), _list(bob));
     }
 
     function testLaterValidationFailureRestoresBothNoncesCodeKeysAndRetirement() public {
         _installOnce();
-        bytes memory transition = BootloaderCalls.pair(1, _proven(alice, aliceKey), address(implementation), "");
+        bytes memory transition = BootloaderCalls.pair(1, _proven(alice, aliceKey), address(leanHandoff), _leanInit());
         PackedUserOperation memory first = _validated(transition, "", bobKey);
         PackedUserOperation memory second = _afterLeanSwitch(bobKey);
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 1, "AA24 signature error"));
@@ -134,7 +132,7 @@ contract BoundaryTest is BootSetup {
         assertEq(_epoch(), 1);
         assertEq(_target(), address(boot));
         assertFalse(account.isRetired(bob));
-        _assertSigners(LeanAccount(payable(address(account))), _once(bob));
+        _assertNative(address(account), _once(bob));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
         assertEq(app.hits(), 0);
     }
@@ -147,7 +145,8 @@ contract BoundaryTest is BootSetup {
         Bootloader other = _compatible();
         bytes memory change = _single(_implementation(address(other), ""));
         bytes memory batch = abi.encodeCall(
-            Bootloader.execute, (BATCH_OPDATA_MODE, abi.encode(_calls(abi.encodeCall(app.run, ())), change))
+            Bootloader.execute,
+            (bytes32(bytes10(0x01000000000078210001)), abi.encode(_calls(abi.encodeCall(app.run, ())), change))
         );
         vm.expectCall(address(app), abi.encodeCall(app.run, ()), 0);
         _receipt(_validated(change, batch, aliceKey), false);

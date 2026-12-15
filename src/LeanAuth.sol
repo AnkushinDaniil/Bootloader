@@ -1,60 +1,37 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {LeanAccount} from "lean/src/LeanAccount.sol";
-import {EcdsaVerifier} from "lean/src/verifiers/EcdsaVerifier.sol";
-import {IFrameVerifier} from "lean/src/frame/IFrameVerifier.sol";
+import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {FrameCode} from "lean/src/frame/FrameCode.sol";
-import {LeanSphincs} from "lean-sphincs/LeanSphincs.sol";
-import {LeanSphincsVerifier, ILeanSphincs} from "lean/src/verifiers/LeanSphincsVerifier.sol";
-import {LeanFrameAccount} from "lean/src/frame/LeanFrameAccount.sol";
+import {Signer, Signers} from "./Signer.sol";
+import {Secp256k1Verifier, LeanSphincs7913} from "./Verifiers.sol";
+import {FrameLogic} from "./FrameLogic.sol";
 
-/// @dev Identical shared verifiers on every chain, including those without Frames.
-/// Separate their creation code from the account's runtime.
+/// @dev Shared infrastructure is deployed identically even on chains without Frames.
 library LeanSetup {
     struct Verifiers {
-        EcdsaVerifier ecdsa;
-        LeanSphincsVerifier sphincs;
-        LeanFrameAccount frames;
-        OneTimeVerifier oneTime;
+        IERC7913SignatureVerifier ecdsa;
+        IERC7913SignatureVerifier sphincs;
+        FrameLogic frames;
+        IERC7913SignatureVerifier oneTime;
     }
 
     function deploy() internal returns (Verifiers memory v) {
-        v.ecdsa = new EcdsaVerifier();
-        v.oneTime = new OneTimeVerifier();
-        v.sphincs = new LeanSphincsVerifier(ILeanSphincs(address(new LeanSphincs())));
-        bytes memory code = FrameCode.LEAN_SPHINCS_PROOF;
-        address proof;
-        assembly ("memory-safe") {
-            proof := create(0, add(code, 32), mload(code))
-        }
-        require(proof.code.length != 0, LeanFrameAccount.FrameInstructionFailed());
-        // Only checkSigners, frameClaim and verifyFrame are used from this helper.
-        v.frames = new LeanFrameAccount(
-            IEntryPoint(address(0)), LeanFrameAccount.FrameVerifiers(v.ecdsa, address(0x81a1), v.sphincs, proof)
-        );
+        v.ecdsa = new Secp256k1Verifier();
+        v.oneTime = new Secp256k1Verifier();
+        v.sphincs = new LeanSphincs7913();
+        v.frames = new FrameLogic(v.ecdsa, v.oneTime, v.sphincs);
     }
 }
 
-/// @notice The verifier address designates one-time use. The stored key
-/// remains the standard Lean 20-byte ECDSA address. No ERC-1271 authority.
-contract OneTimeVerifier is EcdsaVerifier, IFrameVerifier {
-    function frameClaim(bytes calldata key) external pure returns (address, bytes32) {
-        return (address(0x81a1), bytes32(uint256(uint160(bytes20(key)))));
-    }
-}
-
-/// @dev The Lean layout, ordered proofs and signer policy live here. Retirement
-/// uses an independent namespace, as does the monotonic update counter.
+/// @dev Lean's ordered N-of-N policy and signer layout with native ERC-7913 verification.
 abstract contract LeanAuth {
-    LeanFrameAccount public immutable frameLogic;
-    EcdsaVerifier public immutable ecdsaVerifier;
-    LeanSphincsVerifier public immutable leanSphincsVerifier;
-    OneTimeVerifier public immutable oneTime;
+    FrameLogic public immutable frameLogic;
+    IERC7913SignatureVerifier public immutable ecdsaVerifier;
+    IERC7913SignatureVerifier public immutable leanSphincsVerifier;
+    IERC7913SignatureVerifier public immutable oneTime;
     bytes32 private constant DOMAIN =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant PROOF = keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)");
@@ -63,21 +40,22 @@ abstract contract LeanAuth {
         mapping(address => bool) spent;
     }
 
+    error AlreadyInitialized();
+    error NoSigners();
+    error NotAVerifier(IERC7913SignatureVerifier verifier);
+    error InvalidKey(IERC7913SignatureVerifier verifier, bytes key);
+    error DuplicateSigner(IERC7913SignatureVerifier verifier, bytes key);
     error Retired(address key);
     error InvalidProof(uint256 index);
     error InvalidKeySet();
     error RotationRequired();
 
     constructor(LeanSetup.Verifiers memory verifiers) {
+        require(verifiers.ecdsa != verifiers.oneTime, InvalidKeySet());
         frameLogic = verifiers.frames;
         ecdsaVerifier = verifiers.ecdsa;
         leanSphincsVerifier = verifiers.sphincs;
         oneTime = verifiers.oneTime;
-    }
-
-    function _layout() internal pure returns (LeanAccount.Layout storage state) {
-        bytes32 slot = SlotDerivation.erc7201Slot("leanaccount.storage.LeanAccount");
-        assembly ("memory-safe") { state.slot := slot }
     }
 
     function _history() private pure returns (History storage state) {
@@ -97,16 +75,20 @@ abstract contract LeanAuth {
         return _nonce().value;
     }
 
-    function signers() external view returns (LeanAccount.Signer[] memory) {
-        return _layout().signers;
+    function _executionNonce() internal pure returns (StorageSlot.Uint256Slot storage) {
+        return StorageSlot.getUint256Slot(SlotDerivation.erc7201Slot("bootloader.storage.ExecutionNonce"));
+    }
+
+    function executionNonce() public view returns (uint256) {
+        return _executionNonce().value;
+    }
+
+    function signers() external view returns (Signer[] memory) {
+        return Signers.layout().signers;
     }
 
     function authorityHash() public view returns (bytes32) {
-        return _authorityHash(ERC1967Utils.getImplementation());
-    }
-
-    function _authorityHash(address implementation) internal view returns (bytes32) {
-        return keccak256(abi.encode(implementation, updateNonce(), _layout().signers));
+        return keccak256(abi.encode(ERC1967Utils.getImplementation(), updateNonce(), Signers.layout().signers));
     }
 
     function _typed(bytes32 message) internal view returns (bytes32) {
@@ -119,56 +101,70 @@ abstract contract LeanAuth {
         return _typed(keccak256(abi.encode(PROOF, authorityHash(), nextSigners, index)));
     }
 
-    /// @dev Creation validates key formats without demanding signatures from
-    /// the initial keys. Their exact ordered list commits to the CREATE2 address.
-    function _initialize(LeanAccount.Signer[] calldata initial) internal {
-        frameLogic.checkSigners(initial);
-        LeanAccount.Signer[] storage active = _layout().signers;
-        require(active.length == 0, LeanAccount.AlreadyInitialized());
+    function _initialize(Signer[] calldata initial) internal {
+        Signer[] storage active = Signers.layout().signers;
+        require(active.length == 0, AlreadyInitialized());
+        _checkSigners(initial);
         for (uint256 i; i < initial.length; ++i) {
-            _checkDuplicateKey(initial, i);
             active.push(initial[i]);
         }
     }
 
-    function _checkDuplicateKey(LeanAccount.Signer[] calldata list, uint256 i) private pure {
-        if (list[i].key.length != 20) return;
-        for (uint256 j; j < i; ++j) {
-            require(keccak256(list[j].key) != keccak256(list[i].key), InvalidKeySet());
+    // Classes follow the pinned verifier identities. A 20-byte key alone says nothing about its scheme.
+    function _ecdsa(IERC7913SignatureVerifier verifier) private view returns (bool) {
+        return verifier == ecdsaVerifier || verifier == oneTime;
+    }
+
+    function _checkSigners(Signer[] calldata list) private view {
+        require(list.length != 0, NoSigners());
+        for (uint256 i; i < list.length; ++i) {
+            IERC7913SignatureVerifier v = list[i].verifier;
+            bytes calldata key = list[i].key;
+            require(address(v).code.length != 0, NotAVerifier(v));
+            bool valid = key.length != 0;
+            if (_ecdsa(v)) valid = key.length == 20 && bytes20(key) != 0;
+            if (v == leanSphincsVerifier) valid = key.length == 36 && bytes18(key[18:]) != 0;
+            require(valid, InvalidKey(v, key));
+            if (_ecdsa(v)) {
+                address owner = address(bytes20(key));
+                require(!isRetired(owner), Retired(owner));
+            }
+            for (uint256 j; j < i; ++j) {
+                if (keccak256(list[j].key) != keccak256(key)) continue;
+                require(list[j].verifier != v, DuplicateSigner(v, key));
+                require(!_ecdsa(v) || !_ecdsa(list[j].verifier), InvalidKeySet());
+            }
         }
     }
 
     function _hasOneTime() internal view returns (bool) {
-        LeanAccount.Signer[] storage active = _layout().signers;
+        Signer[] storage active = Signers.layout().signers;
         for (uint256 i; i < active.length; ++i) {
             if (active[i].verifier == oneTime) return true;
         }
         return false;
     }
 
-    /// @dev Lean's ordered N-of-N framing. A spent address cannot return even
-    /// through the reusable ECDSA verifier. Only one-time signers are retired.
     function _valid(bytes32 digest, bytes calldata signatures) internal view returns (bool) {
-        LeanAccount.Signer[] storage active = _layout().signers;
+        Signer[] storage active = Signers.layout().signers;
         bool valid = active.length != 0;
         uint256 at = 0;
         for (uint256 i; i < active.length; ++i) {
-            LeanAccount.Signer storage signer = active[i];
-            if (signer.key.length == 20 && isRetired(address(bytes20(signer.key)))) return false;
+            Signer storage signer = active[i];
+            if (_ecdsa(signer.verifier) && isRetired(address(bytes20(signer.key)))) return false;
             if (signatures.length < at + 2) return false;
             uint256 end = at + 2 + uint16(bytes2(signatures[at:at + 2]));
             if (signatures.length < end) return false;
-            if (!signer.verifier.verify(signer.key, digest, signatures[at + 2:end])) valid = false;
+            if (!Signers.verify(signer, digest, signatures[at + 2:end])) valid = false;
             at = end;
         }
         return valid && at == signatures.length;
     }
 
-    /// @dev Like MigrationValidator's used-signer registry, scoped here by
-    /// the proxy itself. These changes revert together with any later failure.
-    function _replace(LeanAccount.Signer[] calldata next, bytes[] memory proofs) internal {
-        frameLogic.checkSigners(next);
-        LeanAccount.Signer[] storage old = _layout().signers;
+    /// @dev Retire designated credentials first, so even the same replacement
+    /// cannot reinstall one. Any invalid proof or failed handoff unwinds the writes.
+    function _replace(Signer[] calldata next, bytes[] memory proofs) internal {
+        Signer[] storage old = Signers.layout().signers;
         require(proofs.length == 0 || proofs.length == next.length, InvalidKeySet());
         for (uint256 i; i < old.length; ++i) {
             if (old[i].verifier == oneTime) {
@@ -177,32 +173,27 @@ abstract contract LeanAuth {
                 _history().spent[key] = true;
             }
         }
+        _checkSigners(next);
         bytes32 nextHash = keccak256(abi.encode(next));
         for (uint256 i; i < next.length; ++i) {
-            LeanAccount.Signer calldata s = next[i];
+            Signer calldata s = next[i];
             bool fresh = true;
-            if (s.key.length == 20) {
-                address key = address(bytes20(s.key));
-                require(!isRetired(key), Retired(key));
-                _checkDuplicateKey(next, i);
-            }
             for (uint256 j; j < old.length; ++j) {
-                if (keccak256(old[j].key) == keccak256(s.key)) {
-                    require(s.verifier != oneTime, InvalidKeySet());
-                    if (s.verifier == old[j].verifier) fresh = false;
-                }
+                if (keccak256(old[j].key) != keccak256(s.key)) continue;
+                require(s.verifier != oneTime || !_ecdsa(old[j].verifier), InvalidKeySet());
+                if (s.verifier == old[j].verifier) fresh = false;
             }
             if (fresh && s.verifier != oneTime) {
                 require(
-                    proofs.length != 0 && s.verifier.verify(s.key, keyProofHash(nextHash, i), proofs[i]),
+                    proofs.length != 0 && proofs[i].length != 0
+                        && Signers.verify(s, keyProofHash(nextHash, i), proofs[i]),
                     InvalidProof(i)
                 );
             } else {
-                // Never demand a signature from an undisclosed one-time successor.
                 require(proofs.length == 0 || proofs[i].length == 0, InvalidProof(i));
             }
         }
-        delete _layout().signers;
+        delete Signers.layout().signers;
         for (uint256 i; i < next.length; ++i) {
             old.push(next[i]);
         }

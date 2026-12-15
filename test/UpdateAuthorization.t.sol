@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LeektBunkerHandoff} from "../src/handoffs/BunkerHandoffs.sol";
+import {Signer} from "../src/Signer.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {INonceManager} from "account-abstraction/interfaces/INonceManager.sol";
-import {Errors} from "@openzeppelin/contracts/utils/Errors.sol";
+import {LeanHandoff} from "../src/handoffs/LeanHandoff.sol";
 import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
 import {BunkerAccount} from "leekt/BunkerAccount.sol";
 import {BATCH_MODE} from "leekt/Constants.sol";
 import {Bootloader} from "../src/Bootloader.sol";
@@ -20,7 +21,7 @@ contract UpdateAuthorizationTest is BootSetup {
 
     function setUp() public override {
         super.setUp();
-        leekt = new BunkerAccount();
+        leekt = new LeektBunkerHandoff(boot);
     }
 
     function _untouched() private view {
@@ -28,7 +29,7 @@ contract UpdateAuthorizationTest is BootSetup {
         assertEq(_target(), address(boot));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
         assertEq(app.hits(), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
     }
 
     function _reject(PackedUserOperation memory op) private {
@@ -39,15 +40,15 @@ contract UpdateAuthorizationTest is BootSetup {
 
     function testBadAuthorityAndInvalidProofNeverReachApplication() public {
         bytes memory application = _lean(abi.encodeCall(app.run, ()));
-        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(implementation), "");
+        bytes memory change = BootloaderCalls.pair(0, _proven(bob, bobKey), address(leanHandoff), _leanInit());
         vm.expectCall(address(app), abi.encodeCall(app.run, ()), 0);
         _reject(_validated(change, application, bobKey));
-        change = BootloaderCalls.pair(0, _proven(bob, aliceKey), address(implementation), "");
+        change = BootloaderCalls.pair(0, _proven(bob, aliceKey), address(leanHandoff), _leanInit());
         PackedUserOperation memory op = _validated(change, application, aliceKey);
         _expectValidationRevert(0, abi.encodeWithSelector(LeanAuth.InvalidProof.selector, 0));
         _handle(op);
         _untouched();
-        change = BootloaderCalls.pair(0, _keys(bob), address(implementation), "");
+        change = BootloaderCalls.pair(0, _keys(bob), address(leanHandoff), _leanInit());
         op = _validated(change, application, aliceKey);
         _expectValidationRevert(0, abi.encodeWithSelector(LeanAuth.InvalidProof.selector, 0));
         _handle(op);
@@ -70,7 +71,7 @@ contract UpdateAuthorizationTest is BootSetup {
         _handle(op);
         assertEq(_target(), address(boot));
         assertEq(_epoch(), 1);
-        _assertSigners(LeanAccount(payable(address(account))), _once(bob));
+        _assertNative(address(account), _once(bob));
         assertFalse(account.isRetired(bob));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
         assertEq(app.hits(), 0);
@@ -91,7 +92,7 @@ contract UpdateAuthorizationTest is BootSetup {
         assertEq(_target(), address(boot));
         assertFalse(account.isRetired(bob));
         assertEq(entryPoint.getNonce(address(account), 0), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _once(bob));
+        _assertNative(address(account), _once(bob));
         assertEq(vm.load(address(account), SlotDerivation.erc7201Slot("openzeppelin.storage.Initializable")), 0);
         assertEq(vm.load(address(account), SlotDerivation.erc7201Slot("bunker.storage.BunkerAccount")), 0);
     }
@@ -104,9 +105,9 @@ contract UpdateAuthorizationTest is BootSetup {
         _expectValidationRevert(0, abi.encodeWithSelector(Bootloader.InvalidImplementation.selector));
         _handle(op);
         _untouched();
-        change = _single(_implementation(address(implementation), abi.encodeCall(app.run, ())));
+        change = _single(_implementation(address(leanHandoff), abi.encodeCall(app.run, ())));
         op = _validated(change, application, aliceKey);
-        _expectValidationRevert(0, abi.encodeWithSelector(Errors.FailedCall.selector));
+        _expectValidationRevert(0, abi.encodeWithSelector(LeanHandoff.InvalidInitialization.selector));
         _handle(op);
         _untouched();
         change = _single(_fresh(bob));
@@ -162,7 +163,7 @@ contract UpdateAuthorizationTest is BootSetup {
 
     function testOneTimeImplementationOnlyRejected() public {
         _installOnce();
-        bytes memory change = _single(_implementation(address(implementation), ""));
+        bytes memory change = _single(_implementation(address(leanHandoff), _leanInit()));
         PackedUserOperation memory op = _validated(change, "", bobKey);
         _expectValidationRevert(0, abi.encodeWithSelector(LeanAuth.RotationRequired.selector));
         _handle(op);
@@ -229,7 +230,7 @@ contract UpdateAuthorizationTest is BootSetup {
     }
 
     function testMixedNofNRequiresEveryCurrentSignature() public {
-        LeanAccount.Signer[] memory list = new LeanAccount.Signer[](2);
+        Signer[] memory list = new Signer[](2);
         list[0] = _list(alice)[0];
         list[1] = _once(bob)[0];
         _signed(_single(abi.encodeCall(Bootloader.updateSigners, list)), aliceKey);
@@ -251,13 +252,13 @@ contract UpdateAuthorizationTest is BootSetup {
         _receipt(op, true);
         assertTrue(account.isRetired(bob));
         assertFalse(account.isRetired(alice));
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
     }
 
     // BunkerAccountEntryPointTest.test_modifiedNextAuthOrCallDataInvalidatesSignature.
     function testTamperingVersionNonceTargetInitSignerOrderCallsAndApplication() public {
         address third = makeAddr("third");
-        LeanAccount.Signer[] memory list = new LeanAccount.Signer[](2);
+        Signer[] memory list = new Signer[](2);
         list[0] = _once(bob)[0];
         list[1] = _once(third)[0];
         bytes memory first = abi.encodeCall(Bootloader.updateSigners, list);

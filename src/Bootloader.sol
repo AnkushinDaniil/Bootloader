@@ -11,21 +11,33 @@ import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.s
 import {Bytes} from "@openzeppelin/contracts/utils/Bytes.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
+import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
+import {Signer, Signers, IBootloaderHandoff} from "./Signer.sol";
 import {BatchExecutionLib} from "leekt/lib/BatchExecutionLib.sol";
 import {TransientAuthLib} from "leekt/lib/TransientAuthLib.sol";
-import {BATCH_MODE, BATCH_OPDATA_MODE} from "leekt/Constants.sol";
-import {LeanFrameAccount} from "lean/src/frame/LeanFrameAccount.sol";
+import {FrameLogic} from "./FrameLogic.sol";
 import {LeanAuth, LeanSetup} from "./LeanAuth.sol";
+
+/// @notice Local signature extension. Execution uses the exact ERC-7821 mode and payload.
+interface ISignedERC7821 is IERC7821 {
+    function executeWithSignature(
+        bytes32 mode,
+        bytes calldata executionData,
+        uint256 deadline,
+        bytes calldata signature
+    ) external payable;
+}
 
 /// @notice An ERC-1967 account with independent signer and implementation updates.
 ///         Validation commits mandatory changes before EntryPoint dispatches the application.
-contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandler {
+contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, ISignedERC7821, TokenCallbackHandler {
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.BooleanSlot;
 
     IEntryPoint public constant entryPoint = IEntryPoint(0x433709009B8330FDa32311DF1C2AFA402eD8D009);
     address private immutable SELF = address(this);
+    bytes32 private constant BATCH_MODE = bytes32(bytes1(0x01));
     bytes4 public constant VERSION = bytes4("BL01");
 
     // One pending execution at most. A per-operation capability is checked
@@ -41,6 +53,8 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
         keccak256("ValidationUpdate(bytes4 version,bytes32 state,bytes32 userOpHash,bytes execution)");
     bytes32 private constant EXECUTION = keccak256("Execution(bytes32 state,bytes32 userOpHash)");
     bytes32 private constant SIGNED = keccak256("SignedUpdate(bytes32 state,bytes execution,uint256 deadline)");
+    bytes32 private constant BATCH =
+        keccak256("SignedExecution(bytes32 state,bytes32 mode,bytes executionData,uint256 nonce,uint256 deadline)");
     bytes32 private constant TRY = keccak256(
         "UpdateAndTry(bytes32 state,bytes execution,address executor,address redeemer,address target,uint256 value,uint256 gasLimit,bytes data,uint256 deadline)"
     );
@@ -61,7 +75,6 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     error PendingExecution();
     error Expired();
     error InsufficientOuterGas();
-    error InvalidFrame();
 
     event SignersUpdated(uint256 indexed nonce, bytes32 indexed signersHash);
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
@@ -73,7 +86,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
 
     /// @dev The proxy may initialize only in its constructor. Leave the OZ
     /// Initializable namespace available for a future implementation.
-    function initialize(LeanAccount.Signer[] calldata initial) external {
+    function initialize(Signer[] calldata initial) external {
         require(address(this).code.length == 0 && ERC1967Utils.getImplementation() != address(0), Unauthorized());
         _initialize(initial);
         emit SignersUpdated(0, keccak256(abi.encode(initial)));
@@ -96,7 +109,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
 
     /// @dev A new reusable key requires a proof. Append abi.encode(bytes[] proofs)
     /// to the ordinary selector + arguments. The exact bytes are signed.
-    function updateSigners(LeanAccount.Signer[] calldata next) external onlySelf {
+    function updateSigners(Signer[] calldata next) external onlySelf {
         bytes memory prefix = abi.encodeCall(this.updateSigners, next);
         require(
             msg.data.length >= prefix.length && keccak256(msg.data[:prefix.length]) == keccak256(prefix),
@@ -127,12 +140,23 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
             revert InvalidImplementation();
         }
 
+        // The signed destination can opt into a stricter setup and a fixed signer representation.
+        Signer[] storage active = Signers.layout().signers;
+        address target = next;
+        bytes32 expected;
+        if (ERC165Checker.supportsInterface(next, type(IBootloaderHandoff).interfaceId)) {
+            (target, expected) = IBootloaderHandoff(next).previewHandoff(active, PAIRED.tload(), initData);
+        } else {
+            expected = keccak256(abi.encode(active));
+        }
         uint256 epoch = ++_nonce().value;
-        bytes32 expected = _authorityHash(next);
         ERC1967Utils.upgradeToAndCall(next, initData);
-        // Read proxy storage directly. No destination getters are required.
-        require(authorityHash() == expected, InvalidImplementation());
-        emit ImplementationUpdated(epoch, next, keccak256(initData));
+        require(
+            ERC1967Utils.getImplementation() == target && updateNonce() == epoch
+                && keccak256(abi.encode(active)) == expected,
+            InvalidImplementation()
+        );
+        emit ImplementationUpdated(epoch, target, keccak256(initData));
     }
 
     /// @notice Single operation or signer replacement followed by code update.
@@ -236,25 +260,26 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
         );
     }
 
-    /// @dev Only interpret Bootloader's own ERC-7821 application envelope.
+    function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
+        return mode == BATCH_MODE;
+    }
+
+    /// @dev Bootloader accepts only a canonical atomic batch, without opData.
     function _checkBatch(bytes calldata cd) private view {
         require(BatchExecutionLib.hasExecuteSelector(cd), InvalidApplication());
         (bytes32 mode, bytes memory payload) = abi.decode(cd[4:], (bytes32, bytes));
-        Execution[] memory calls;
-        if (mode == BATCH_OPDATA_MODE) {
-            (bool ok,, bytes calldata meta) = BatchExecutionLib.parseBatchOpData(cd);
-            require(ok && meta.length == 0, InvalidApplication());
-            (calls,) = abi.decode(payload, (Execution[], bytes));
-            payload = abi.encode(calls, bytes(""));
-        } else {
-            require(mode == BATCH_MODE, InvalidApplication());
-            calls = abi.decode(payload, (Execution[]));
-            payload = abi.encode(calls);
-        }
-        require(
-            calls.length != 0 && keccak256(cd) == keccak256(abi.encodeCall(this.execute, (mode, payload))),
-            InvalidApplication()
-        );
+        _checkEnvelope(cd, mode, payload);
+    }
+
+    function _checkEnvelope(bytes calldata cd, bytes32 mode, bytes memory data) private view {
+        require(keccak256(cd) == keccak256(abi.encodeCall(this.execute, (mode, data))), InvalidApplication());
+        _checkCalls(mode, data);
+    }
+
+    function _checkCalls(bytes32 mode, bytes memory payload) private view {
+        require(supportsExecutionMode(mode), InvalidApplication());
+        Execution[] memory calls = abi.decode(payload, (Execution[]));
+        require(calls.length != 0 && keccak256(payload) == keccak256(abi.encode(calls)), InvalidApplication());
         for (uint256 i; i < calls.length; ++i) {
             require(calls[i].target != address(0) && calls[i].target != address(this), InvalidApplication());
         }
@@ -266,7 +291,7 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
         require(calls.length == 1 || calls.length == 2, InvalidUpdates());
         if (bytes4(calls[0]) == this.updateSigners.selector) {
             // Validation-only for Bunker-style transitions in either direction.
-            LeanAccount.Signer[] memory list = abi.decode(Bytes.slice(calls[0], 4), (LeanAccount.Signer[]));
+            Signer[] memory list = abi.decode(Bytes.slice(calls[0], 4), (Signer[]));
             for (uint256 i; i < list.length; ++i) {
                 require(list[i].verifier != oneTime, RotationRequired());
             }
@@ -282,14 +307,42 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     }
 
     /// @notice Enforce our batch rules even when another implementation validated the operation.
-    function execute(bytes32 mode, bytes calldata data) external payable {
+    function execute(bytes32 mode, bytes calldata executionData) external payable {
         _consumeExecution();
-        _checkBatch(msg.data);
+        _checkEnvelope(msg.data, mode, executionData);
+        _runBatch(executionData);
+    }
+
+    function _runBatch(bytes calldata data) private {
         IN_ACTION.tstore(true);
-        if (mode == BATCH_MODE) BatchExecutionLib.executeBatchCalldata(data);
-        else if (mode == BATCH_OPDATA_MODE) BatchExecutionLib.executeBatchOpDataCalldata(data);
-        else revert InvalidUpdates();
+        BatchExecutionLib.executeBatchCalldata(data);
         IN_ACTION.tstore(false);
+    }
+
+    function signedExecutionHash(bytes32 mode, bytes calldata executionData, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return _typed(
+            keccak256(abi.encode(BATCH, authorityHash(), mode, keccak256(executionData), executionNonce(), deadline))
+        );
+    }
+
+    /// @dev A standalone atomic batch has no rotation. It can only use reusable keys.
+    function executeWithSignature(
+        bytes32 mode,
+        bytes calldata executionData,
+        uint256 deadline,
+        bytes calldata signature
+    ) external payable {
+        _idle();
+        require(block.timestamp <= deadline, Expired());
+        require(!_hasOneTime(), RotationRequired());
+        require(_valid(signedExecutionHash(mode, executionData, deadline), signature), InvalidSignature());
+        _checkCalls(mode, executionData);
+        ++_executionNonce().value;
+        _runBatch(executionData);
     }
 
     function signedUpdateHash(bytes calldata execution, uint256 deadline) public view returns (bytes32) {
@@ -376,14 +429,6 @@ contract Bootloader is LeanAuth, IAccount, IERC1822Proxiable, TokenCallbackHandl
     /// SENDER frame targeting this account. No unguarded subsequent action.
     function verifyFrame() external {
         require(msg.sender == address(0xaa), Unauthorized());
-        uint256 next = _param(abi.encodePacked(uint8(1), uint256(10))) + 1;
-        require(_param(abi.encodePacked(uint8(1), uint256(9))) == next + 1, InvalidFrame());
-        require(_param(abi.encodePacked(uint8(2), uint256(2), next)) == 2, InvalidFrame());
-        require(_param(abi.encodePacked(uint8(2), uint256(0), next)) == uint160(address(this)), InvalidFrame());
-        Address.functionDelegateCall(address(frameLogic), abi.encodeCall(LeanFrameAccount.verifyFrame, ()));
-    }
-
-    function _param(bytes memory input) private returns (uint256) {
-        return abi.decode(Address.functionDelegateCall(frameLogic.frameHelper(), input), (uint256));
+        Address.functionDelegateCall(address(frameLogic), abi.encodeCall(FrameLogic.verifyFrame, ()));
     }
 }

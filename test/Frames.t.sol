@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameModel, Secp256k1VerifierModel} from "lean/test/frame/FrameModel.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
+import {Signer} from "../src/Signer.sol";
+import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
-import {LeanFrameAccount} from "lean/src/frame/LeanFrameAccount.sol";
+import {FrameLogic} from "../src/FrameLogic.sol";
 import {BootSetup} from "./BootSetup.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
 import {Bootloader} from "../src/Bootloader.sol";
+import {StandardOnly} from "./StandardOnly.sol";
+
+contract WithFrameClaim is StandardOnly {
+    function frameClaim(bytes calldata key) external pure returns (address, bytes32) {
+        return (address(0x81a1), bytes32(uint256(uint160(bytes20(key)))));
+    }
+}
 
 /// Substitute the draft instructions only. The account, proxy, claim mapping,
 /// approval checks, and delegation to the helper run through their normal code.
@@ -38,24 +45,54 @@ contract ModelInstructions {
 }
 
 contract FramesTest is BootSetup {
+    function testAllClaimsRequiredAndExtensionIndependentOfSignatureABI() public {
+        FrameModel model = new FrameModel();
+        vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);
+        vm.etch(SECP256K1_VERIFIER, address(new Secp256k1VerifierModel()).code);
+        Signer[] memory initial = new Signer[](2);
+        initial[0] = _list(alice)[0];
+        for (uint256 i; i < 2; ++i) {
+            StandardOnly verifier = i == 0 ? new StandardOnly() : new WithFrameClaim();
+            initial[1] = Signer(verifier, abi.encodePacked(bob));
+            account = Bootloader(payable(_deployBoot(initial)));
+            bytes32 hash = keccak256(abi.encode("frame", address(account)));
+            model.begin(address(account), hash);
+            _prove(model, alice, aliceKey, hash);
+            _prove(model, bob, bobKey, hash);
+            model.verifyFrame(3);
+            vm.expectCall(address(verifier), abi.encodePacked(verifier.verify.selector), 0);
+            if (i == 0) vm.expectRevert(abi.encodeWithSelector(FrameLogic.NoFrameVerifier.selector, 1));
+            vm.prank(address(0xaa));
+            account.verifyFrame();
+            assertEq(model.senderApproved(), i == 1);
+            assertEq(account.updateNonce(), 0);
+        }
+    }
+
+    function _prove(FrameModel model, address who, uint256 key, bytes32 hash) private {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, hash);
+        model.proofFrame(SECP256K1_VERIFIER, bytes32(uint256(uint160(who))), 0, abi.encodePacked(v - 27, r, s));
+    }
+
     function testPqOnlyFrameBootstrap() public {
         vm.etch(address(entryPoint), "");
         LeanSphincsSigner.Key memory key = _key("native");
-        LeanAccount.Signer[] memory initial = factory.leanSphincsSigners(key.pkSeed, key.pkRoot);
+        Signer[] memory initial = new Signer[](1);
+        initial[0] = Signer(boot.leanSphincsVerifier(), _publicKey(key));
         address predicted = deployer.getAddress(initial);
         FrameModel model = new FrameModel();
         vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);
         bytes32 hash = keccak256(abi.encode("first PQ frame transaction", predicted));
         model.begin(predicted, hash);
-        (address proof, bytes32 frameKey) = boot.frameLogic().frameClaim(leanSphincsVerifier, initial[0].key);
+        (address proof, bytes32 frameKey) = boot.frameLogic().frameClaim(boot.leanSphincsVerifier(), initial[0].key);
         model.proofFrame(proof, frameKey, 0, bytes.concat(initial[0].key, LeanSphincsSigner.sign(key, hash, 0)));
         vm.prank(address(0xaa));
-        assertEq(deployer.deployForFrame(initial), predicted);
+        assertEq(deployer.createAccount(initial), predicted);
         model.verifyFrame(3);
         vm.prank(address(0xaa));
         Bootloader(payable(predicted)).verifyFrame();
         assertTrue(model.senderApproved());
-        _assertSigners(LeanAccount(payable(predicted)), initial);
+        _assertNative(predicted, initial);
     }
 
     function testFirstFrameDeploymentWithoutEntryPoint() public {
@@ -63,7 +100,7 @@ contract FramesTest is BootSetup {
         address predicted = deployer.getAddress(_list(bob));
         assertEq(predicted.code.length, 0);
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        deployer.deployForFrame(_list(bob));
+        deployer.createAccount(_list(bob));
         FrameModel model = new FrameModel();
         vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);
         vm.etch(SECP256K1_VERIFIER, address(new Secp256k1VerifierModel()).code);
@@ -75,7 +112,7 @@ contract FramesTest is BootSetup {
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(bobKey, hash);
         model.proofFrame(SECP256K1_VERIFIER, bytes32(uint256(uint160(bob))), 0, abi.encodePacked(v - 27, r, s));
         vm.prank(address(0xaa));
-        account = Bootloader(payable(deployer.deployForFrame(_list(bob))));
+        account = Bootloader(payable(deployer.createAccount(_list(bob))));
         assertEq(address(account), predicted);
         model.verifyFrame(3);
         vm.prank(address(0xaa));
@@ -113,7 +150,7 @@ contract FramesTest is BootSetup {
         vm.etch(boot.frameLogic().frameHelper(), address(new ModelInstructions(model)).code);
         model.begin(address(account), keccak256("test"));
         model.verifyFrame(3);
-        vm.expectPartialRevert(LeanFrameAccount.MissingClaim.selector);
+        vm.expectPartialRevert(FrameLogic.MissingClaim.selector);
         vm.prank(address(0xaa));
         account.verifyFrame();
         assertEq(account.updateNonce(), 0);

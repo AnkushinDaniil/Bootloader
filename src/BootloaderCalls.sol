@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {LeanAccount} from "lean/src/LeanAccount.sol";
+import {Signer} from "./Signer.sol";
 import {Bootloader} from "./Bootloader.sol";
 
 /// @notice Encoding helpers for clients and Solidity integrations. No authority or storage.
@@ -12,7 +12,7 @@ library BootloaderCalls {
         return abi.encodeCall(Bootloader.executeUpdates, (nonce, calls));
     }
 
-    function both(uint256 nonce, LeanAccount.Signer[] memory list, address next, bytes memory initData)
+    function both(uint256 nonce, Signer[] memory list, address next, bytes memory initData)
         internal
         pure
         returns (bytes memory)
@@ -21,7 +21,7 @@ library BootloaderCalls {
     }
 
     /// @dev Append proofs without changing the updateSigners selector.
-    function signers(LeanAccount.Signer[] memory next, bytes[] memory proofs) internal pure returns (bytes memory) {
+    function signers(Signer[] memory next, bytes[] memory proofs) internal pure returns (bytes memory) {
         bytes memory cd = abi.encodeCall(Bootloader.updateSigners, next);
         if (proofs.length == 0) return cd;
         return bytes.concat(cd, abi.encode(proofs));

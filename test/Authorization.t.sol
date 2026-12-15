@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Signer} from "../src/Signer.sol";
 import {BootSetup} from "./BootSetup.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {BootloaderCalls} from "../src/BootloaderCalls.sol";
-import {LeanAccount} from "lean/src/LeanAccount.sol";
-import {IVerifier} from "lean/src/IVerifier.sol";
+import {LeanAuth} from "../src/LeanAuth.sol";
+import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {SimpleBunkerModeAccount} from "bunker/SimpleBunkerModeAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
@@ -15,7 +16,7 @@ contract AuthorizationTest is BootSetup {
         vm.expectRevert(Bootloader.Unauthorized.selector);
         account.updateSigners(_list(bob));
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        account.updateImplementation(address(implementation), "");
+        account.updateImplementation(address(leanHandoff), _leanInit());
         vm.expectRevert(Bootloader.Unauthorized.selector);
         account.initialize(_list(bob));
         vm.expectRevert(Bootloader.Unauthorized.selector);
@@ -42,29 +43,29 @@ contract AuthorizationTest is BootSetup {
         assertEq(account.updateNonce(), 1);
         assertEq(_target(), address(boot));
         vm.prank(address(account));
-        account.updateImplementation(address(implementation), "");
+        account.updateImplementation(address(leanHandoff), _leanInit());
         assertEq(_target(), address(implementation));
-        _assertSigners(LeanAccount(payable(address(account))), _list(bob));
+        _assertMapped(address(account), _list(bob));
     }
 
     function testEmptyDuplicateUnknownAndMalformedSigners() public {
         vm.startPrank(address(account));
-        vm.expectRevert(LeanAccount.NoSigners.selector);
-        account.updateSigners(new LeanAccount.Signer[](0));
-        LeanAccount.Signer[] memory list = new LeanAccount.Signer[](2);
+        vm.expectRevert(LeanAuth.NoSigners.selector);
+        account.updateSigners(new Signer[](0));
+        Signer[] memory list = new Signer[](2);
         list[0] = _list(bob)[0];
         list[1] = list[0];
-        vm.expectPartialRevert(LeanAccount.DuplicateSigner.selector);
+        vm.expectPartialRevert(LeanAuth.DuplicateSigner.selector);
         account.updateSigners(list);
-        list[1] = LeanAccount.Signer(IVerifier(address(0)), "");
-        vm.expectPartialRevert(LeanAccount.NotAVerifier.selector);
+        list[1] = Signer(IERC7913SignatureVerifier(address(0)), "");
+        vm.expectPartialRevert(LeanAuth.NotAVerifier.selector);
         account.updateSigners(list);
-        list[1] = LeanAccount.Signer(ecdsaVerifier, hex"abcd");
-        vm.expectPartialRevert(LeanAccount.InvalidKey.selector);
+        list[1] = Signer(boot.ecdsaVerifier(), hex"abcd");
+        vm.expectPartialRevert(LeanAuth.InvalidKey.selector);
         account.updateSigners(list);
         vm.stopPrank();
         assertEq(account.updateNonce(), 0);
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
     }
 
     function testNoncePreventsReplayAfterReturningToSameKeys() public {
@@ -105,7 +106,7 @@ contract AuthorizationTest is BootSetup {
     }
 
     function testOrderedAllOfAndProxyBinding() public {
-        LeanAccount.Signer[] memory list = new LeanAccount.Signer[](2);
+        Signer[] memory list = new Signer[](2);
         list[0] = _list(alice)[0];
         list[1] = _list(bob)[0];
         Bootloader second = Bootloader(payable(_deployBoot(list)));
@@ -166,7 +167,7 @@ contract AuthorizationTest is BootSetup {
         account.executeWithSignature(execution, until, sig);
         assertEq(account.updateNonce(), 0);
         assertEq(_target(), address(boot));
-        _assertSigners(LeanAccount(payable(address(account))), _list(alice));
+        _assertNative(address(account), _list(alice));
         vm.startPrank(address(account));
         vm.expectRevert(Bootloader.InvalidImplementation.selector);
         account.updateImplementation(address(account), "");
@@ -174,8 +175,9 @@ contract AuthorizationTest is BootSetup {
         account.updateImplementation(bob, "");
         vm.expectRevert(Bootloader.InvalidImplementation.selector);
         account.updateImplementation(address(boot), "");
+        address invalidTarget = address(boot.ecdsaVerifier());
         vm.expectRevert(Bootloader.InvalidImplementation.selector);
-        account.updateImplementation(address(ecdsaVerifier), "");
+        account.updateImplementation(invalidTarget, "");
         vm.stopPrank();
         assertEq(account.updateNonce(), 0);
         assertEq(_target(), address(boot));
