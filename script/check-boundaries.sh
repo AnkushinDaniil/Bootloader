@@ -136,13 +136,13 @@ for verifier in Secp256k1Verifier SphincsVerifier AllOfVerifier; do
 done
 check_unit FrameClaims FrameClaims "$module_sources|$aa|$batch|/FrameCode\.sol" '^$'
 create='{
-  "createAccount((address,bytes)[],bytes[],bytes)":"4a052728"
+  "createAccount((address,bytes)[],uint256,bytes[],bytes)":"d9ffa247"
 }'
 jq -e --argjson create "$create" '
   .methodIdentifiers == ($create + {
     "bootloader()":"f796dee6",
-    "getAddress((address,bytes)[])":"f87e4822",
-    "create((address,bytes)[])":"0522aed1"
+    "getAddress((address,bytes)[],uint256)":"8ddbe1b0",
+    "create((address,bytes)[],uint256)":"a5920159"
   }) and all(.abi[]; .type != "fallback" and .type != "receive")
 ' out/BootloaderFactory.sol/BootloaderFactory.json >/dev/null
 for adapter in FactoryAdapters.sol/Factory4337 FactoryFrames.sol/FactoryFrames; do

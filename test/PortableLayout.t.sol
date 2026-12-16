@@ -69,7 +69,7 @@ contract PortableLayoutTest is AccountSetup {
     function _repeat(Signer[] memory initial) private {
         vm.startStateDiffRecording();
         vm.prank(address(0xbeef));
-        assertEq(issuer.create(initial), proxy);
+        assertEq(issuer.create(initial, 0), proxy);
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         for (uint256 i; i < trace.length; ++i) {
             if (trace[i].account == proxy) {
@@ -83,10 +83,10 @@ contract PortableLayoutTest is AccountSetup {
         Signer[] memory initial = new Signer[](2);
         initial[0] = _ecdsa(owner);
         initial[1] = Signer(sphincsVerifier, abi.encodePacked(pq.pkSeed, pq.pkRoot));
-        proxy = issuer.getAddress(initial);
+        proxy = issuer.getAddress(initial, 0);
         account = AccountModular(payable(proxy));
         vm.prank(other);
-        assertEq(issuer.create(initial), proxy);
+        assertEq(issuer.create(initial, 0), proxy);
         _repeat(initial);
         _checkLayout(initial, 0, address(core));
         assertEq(AccountModular(payable(implementation)).checkSigners(initial), SIGNER_STORAGE);
@@ -117,37 +117,37 @@ contract PortableLayoutTest is AccountSetup {
         assertEq(ep.getNonce(proxy, 0), 0);
         assertEq(marker.hits(), 0);
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
-        issuer.createAccount(initial, calls, signatures);
+        issuer.createAccount(initial, 0, calls, signatures);
     }
 
     function testDeploymentOnlyAndSignedFirstUseHaveOneAddress() public {
         Signer[] memory list = new Signer[](2);
         list[0] = _ecdsa(owner);
         list[1] = _ecdsa(other);
-        address predicted = issuer.getAddress(list);
+        address predicted = issuer.getAddress(list, 0);
         uint256 snap = vm.snapshotState();
         vm.prank(address(123));
-        assertEq(issuer.create(list), predicted);
+        assertEq(issuer.create(list, 0), predicted);
         assertEq(Bootloader(predicted).updateNonce(), 0);
         assertEq(abi.encode(Bootloader(predicted).signers()), abi.encode(list));
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
-        issuer.createAccount(list, new bytes[](0), "");
+        issuer.createAccount(list, 0, new bytes[](0), "");
         assertTrue(vm.revertToState(snap));
         bytes memory init = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(list)), _one(_aa())));
         bytes[] memory calls = _migration(implementation, init);
         bytes32 digest = _bootHash(predicted, address(this), list, 0, calls);
         bytes memory signed = bytes.concat(_sig(OWNER_KEY, digest), _sig(OTHER_KEY, digest));
-        assertEq(issuer.createAccount(list, calls, signed), predicted);
+        assertEq(issuer.createAccount(list, 0, calls, signed), predicted);
         assertEq(AccountModular(payable(predicted)).updateNonce(), 1);
         (list[0], list[1]) = (list[1], list[0]);
-        assertNotEq(issuer.getAddress(list), predicted);
+        assertNotEq(issuer.getAddress(list, 0), predicted);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(list, calls, signed);
+        issuer.createAccount(list, 0, calls, signed);
     }
 
     function testLegacySingletonAndNonceSlotsAreNeverImportedOrOverwritten() public {
         Signer[] memory initial = _list(_ecdsa(owner));
-        assertEq(issuer.create(initial), proxy);
+        assertEq(issuer.create(initial, 0), proxy);
         bytes32 oldKey = SlotDerivation.erc7201Slot("bootloader.storage.KeyConfig");
         bytes32 oldData = bytes32(uint256(oldKey) + 1);
         bytes32 oldNonce = SlotDerivation.erc7201Slot("bootloader.storage.UpdateNonce");
@@ -181,7 +181,7 @@ contract PortableLayoutTest is AccountSetup {
         );
         duplicate[1].verifier = sphincsVerifier;
         // The core checks distinct verifier/key pairs without interpreting key bytes.
-        assertEq(issuer.create(duplicate), issuer.getAddress(duplicate));
+        assertEq(issuer.create(duplicate, 0), issuer.getAddress(duplicate, 0));
         duplicate[1].key = "";
         _reject(duplicate, abi.encodeWithSelector(SignerLib.EmptyKey.selector));
         duplicate[1] = _ecdsa(other);
@@ -194,7 +194,7 @@ contract PortableLayoutTest is AccountSetup {
         assertEq(core.checkSigners(list), SIGNER_STORAGE);
         assertEq(AccountModular(payable(implementation)).checkSigners(list), SIGNER_STORAGE);
         uint256 fresh = vm.snapshotState();
-        issuer.create(list);
+        issuer.create(list, 0);
         vm.expectRevert(AccountAuth.InvalidImplementation.selector);
         Bootloader(proxy).checkSigners(list);
         assertTrue(vm.revertToState(fresh));
@@ -206,11 +206,11 @@ contract PortableLayoutTest is AccountSetup {
 
     function _reject(Signer[] memory list, bytes memory reason) private {
         vm.expectRevert(reason);
-        issuer.getAddress(list);
+        issuer.getAddress(list, 0);
         vm.expectRevert(reason);
-        issuer.create(list);
+        issuer.create(list, 0);
         vm.expectRevert(reason);
-        issuer.createAccount(list, new bytes[](0), "");
+        issuer.createAccount(list, 0, new bytes[](0), "");
         vm.expectRevert(reason);
         AccountModular(payable(implementation)).checkSigners(list);
     }

@@ -13,7 +13,7 @@ contract SharedAuthorityTest is AccountSetup {
     function testGenesisSignsInstallationAndSuccessorSignsFirstUserOp() public {
         Signer memory initial = _ecdsa(other);
         Signer memory next = _ecdsa(owner);
-        proxy = issuer.getAddress(_list(initial));
+        proxy = issuer.getAddress(_list(initial), 0);
         account = AccountModular(payable(proxy));
         vm.deal(proxy, 5 ether);
         bytes32 state = keccak256(abi.encode(address(core), uint256(0), _list(initial)));
@@ -25,7 +25,7 @@ contract SharedAuthorityTest is AccountSetup {
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, setup));
         bytes memory approval = _sig(OTHER_KEY, _bootHash(proxy, address(adapter4337), initial, 0, calls));
         bytes memory initCode = abi.encodePacked(
-            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (_list(initial), calls, approval))
+            address(adapter4337), abi.encodeCall(FactoryAdapter.createAccount, (_list(initial), 0, calls, approval))
         );
         PackedUserOperation memory op = _op(proxy, initCode, _mark());
         state = keccak256(abi.encode(implementation, uint256(2), _list(next)));

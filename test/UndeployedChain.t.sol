@@ -21,24 +21,24 @@ contract UndeployedChainTest is AccountSetup {
         bytes[] memory rotation = new bytes[](1);
         rotation[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         bytes memory approval = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, rotation));
-        assertEq(issuer.createAccount(initial, rotation, approval), proxy);
+        assertEq(issuer.createAccount(initial, 0, rotation, approval), proxy);
         assertEq(abi.encode(account.signers()), abi.encode(next));
         assertEq(account.updateNonce(), 1);
 
         assertTrue(vm.revertToState(fresh));
         vm.chainId(CHAIN_B);
         vm.deal(proxy, 5 ether);
-        assertEq(issuer.getAddress(initial), proxy);
+        assertEq(issuer.getAddress(initial, 0), proxy);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, rotation, approval);
+        issuer.createAccount(initial, 0, rotation, approval);
         bytes[] memory calls = _migration(implementation, _activate(initial[0]));
         bytes32 digest = _bootHash(proxy, address(this), initial, 0, calls);
         bytes memory wrong = _sig(OTHER_KEY, digest);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, calls, wrong);
+        issuer.createAccount(initial, 0, calls, wrong);
         assertEq(proxy.code.length, 0);
 
-        assertEq(issuer.createAccount(initial, calls, _sig(OWNER_KEY, digest)), proxy);
+        assertEq(issuer.createAccount(initial, 0, calls, _sig(OWNER_KEY, digest)), proxy);
         assertEq(_target(), implementation);
         assertEq(abi.encode(account.signers()), abi.encode(initial));
         assertEq(account.updateNonce(), 1);

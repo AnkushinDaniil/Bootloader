@@ -56,7 +56,7 @@ contract KeyConfigTest is AccountSetup {
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(account.updateNonce(), 3);
         assertEq(vm.load(proxy, SIGNER_STORAGE), 0);
-        assertEq(issuer.getAddress(_list(_ecdsa(owner))), proxy);
+        assertEq(issuer.getAddress(_list(_ecdsa(owner)), 0), proxy);
         bytes memory change = _single(3, _proven(owner, OWNER_KEY));
         _receipt(_update(change, "", OTHER_KEY), true);
         assertEq(account.signerHash(), hash);

@@ -59,15 +59,15 @@ For a custom transport, deploy the module, choose its selectors and optionally a
 ```text
 setup    = abi.encodeCall(Bootloader.initializeBootloader, (initial))
 creation = ERC1967Proxy.creationCode || abi.encode(bootloader, setup)
-proxy    = last20(keccak256(0xff || factory || bytes32(0) || keccak256(creation)))
+proxy    = last20(keccak256(0xff || factory || bytes32(nonce) || keccak256(creation)))
 ```
 
-Only the factory can set the initial list during construction. `getAddress(initial)`, `create(initial)` and `createAccount(initial, calls, signature)` run identical structural checks. **On-chain prediction needs verifier code on that chain.** The checks make no verifier calls. They cannot establish key format, possession, future availability or support for another transport. The [example verifiers](src/examples/Verifiers.sol) use a 20-byte ECDSA address or the 36-byte leanSPHINCS `P || root`. A custom verifier only needs the [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier ABI.
+The caller supplies a uint256 CREATE2 salt `nonce` per account. The same initial list and nonce always predict the same address; different nonces deploy distinct proxies whose update nonce still starts at zero. Only the factory can set the initial list during construction. `getAddress(initial, nonce)`, `create(initial, nonce)` and `createAccount(initial, nonce, calls, signature)` run identical structural checks. **On-chain prediction needs verifier code on that chain.** The checks make no verifier calls. They cannot establish key format, possession, future availability or support for another transport. The [example verifiers](src/examples/Verifiers.sol) use a 20-byte ECDSA address or the 36-byte leanSPHINCS `P || root`. A custom verifier only needs the [ERC-7913](https://eips.ethereum.org/EIPS/eip-7913) verifier ABI.
 
 | Route | Fresh proxy | Existing proxy |
 | --- | --- | --- |
-| `factory.create(initial)` | Anyone can deploy. Bootloader stays installed with the original list and update nonce zero. No signature, setup or execution. | Returns the same address without calling or resetting it, even after rotation or migration. The initial list must still pass validation. |
-| `factory.createAccount(initial, calls, signature)` | Deploy and authorize the entire ordered call list in the same transaction. | Reverts. Use the proxy directly with its current authority. |
+| `factory.create(initial, nonce)` | Anyone can deploy. Bootloader stays installed with the original list and update nonce zero. No signature, setup or execution. | Returns the same address without calling or resetting it, even after rotation or migration. The initial list must still pass validation. |
+| `factory.createAccount(initial, nonce, calls, signature)` | Deploy and authorize the entire ordered call list in the same transaction. | Reverts. Use the proxy directly with its current authority. |
 | Signed ERC-4337 and Frames adapters | Same CREATE2 issuer, same list and fresh-only signed flow. The adapter is the signed route. | Direct calls to the creation methods revert. EntryPoint v0.9 skips initCode if code exists. Omit the Frames deploy frame for an installed account. |
 
 Permissionless deployment can precede a wallet's prepared first-use request. Bare Bootloader has no transport hooks. In this case obtain a direct `executeWithSignature` approval bound to the relayer, install the wallet and submit a fresh request without deployment. The relayer cannot use the old adapter-bound signature. See [the regression test](test/SignerPolicy.t.sol).
@@ -89,9 +89,9 @@ CREATE2 excludes the route, destination, setup, approvals and application calls.
 | `initializeBootloader((address,bytes)[])` | `0xf230edee` |
 | `signers()` | `0x46f0975a` |
 | `checkSigners((address,bytes)[])` | `0x76429de9` |
-| `getAddress((address,bytes)[])` | `0xf87e4822` |
-| `create((address,bytes)[])` | `0x0522aed1` |
-| `createAccount((address,bytes)[],bytes[],bytes)` | `0x4a052728` |
+| `getAddress((address,bytes)[],uint256)` | `0x8ddbe1b0` |
+| `create((address,bytes)[],uint256)` | `0xa5920159` |
+| `createAccount((address,bytes)[],uint256,bytes[],bytes)` | `0xd9ffa247` |
 | `setSigners((address,bytes)[],bytes[])` on Bootloader | `0x5c7ba10f` |
 | `updateSigners((address,bytes)[],bytes[])` on AccountModular | `0xb904b653` |
 | `migrate(address,bytes)` | `0xc3fbb6fd` |
@@ -102,20 +102,20 @@ Matching the [reference issuer recipe](https://github.com/kassandraoftroy/lean-a
 
 | Address | `484fba1` | Current build |
 | --- | --- | --- |
-| Factory | `0x7B29F1a15203129B95b0aB025243580BB6456A60` | `0xF25D93bF4Af132a5337255FB34Df576e9C90b7a5` |
-| Bootloader | `0xf9ced5BC4def704C276fb6B701188A1c9098881e` | `0xA298e062e67757798b03500508897322B3Dd8F9F` |
-| ECDSA proxy | `0xa357B7b4Ec7B8D416CD6161D7D459f6844702e76` | `0x927b911455771206e984C52CafcEE60d2A826fbA` |
-| SPHINCS proxy | `0x5379b5231871F55028b90C8317a2d9709924D076` | `0x7479A60Dc4F0Fa146dC38d409c7C11760a03bb31` |
+| Factory | `0x7B29F1a15203129B95b0aB025243580BB6456A60` | `0x31A25E7c75E03bE64635c05f7C604B4D7539f06B` |
+| Bootloader | `0xf9ced5BC4def704C276fb6B701188A1c9098881e` | `0x578b7E68A065a6dE4fEE19DFAb6593fF66CaeB6B` |
+| ECDSA proxy | `0xa357B7b4Ec7B8D416CD6161D7D459f6844702e76` | `0x0F76ca8e2c6B8Bdc9418ae5fb03fc5798b1c7B7E` |
+| SPHINCS proxy | `0x5379b5231871F55028b90C8317a2d9709924D076` | `0x199EDbf43Da7a5179471A6A9D25393136989af8C` |
 | AccountModular | `0xa312A67B7d6e17945C81bc9F2178D4C2a474cC6E` | `0xD3e09A01871F33e0AAA355198AE26A7f6bc49fc9` |
 | Transport4337 | `0x4aE5F4Da53391415f0d7d0cc86774E603B39154b` | `0x9242697c19dFAFa8035E491f23A534bc27e0834E` |
-| Factory4337 | `0x52e094FfCE65CA77A7b1a967a104EE95046C21Aa` | `0xc3Cafd7740143371C0a8E94Aa774E6B3EF642172` |
-| FactoryFrames | `0x075b40b199F6FE3378af76B81CCfC65b61F7aC07` | `0x2730b8Af767Fe818012c565b3866326500c80Ace` |
+| Factory4337 | `0x52e094FfCE65CA77A7b1a967a104EE95046C21Aa` | `0x994421c806C9a67918Fa90DD82a6012ff42CB0EE` |
+| FactoryFrames | `0x075b40b199F6FE3378af76B81CCfC65b61F7aC07` | `0xcB46B871beecf201056e034A10D2Ed77A916C311` |
 
-In the [ordered fixtures](src/examples/vectors.json), ECDSA followed by leanSPHINCS predicts `0x50A74eC1944E9F87C2C1d5275C2422D758A21d4F`. Reversing those same pairs predicts `0x2C15AC2be061cC7269463FB4d498bF2973Aa6Af5`. The repeated 36-byte key in these address fixtures illustrates encoding. [Hybrid authorization tests](test/OrderedSigners.t.sol) generate real keys and signatures.
+In the [ordered fixtures](src/examples/vectors.json), ECDSA followed by leanSPHINCS predicts `0x4dd098639097d73cf697972D786aa9F7bCc5ea08`. Reversing those same pairs predicts `0x2926ee35013a43E0a8d05571F35C3e12F186711D`. The repeated 36-byte key in these address fixtures illustrates encoding. [Hybrid authorization tests](test/OrderedSigners.t.sol) generate real keys and signatures.
 
 ### Signed Bootloader calls
 
-Call `factory.createAccount(initial, calls, signature)` for signed first use. The factory forwards its original caller as `route` to `Bootloader.executeWithSignature(route, calls, signature)`. The proxy verifies all signers active before the first call over one ordered request.
+Call `factory.createAccount(initial, nonce, calls, signature)` for signed first use. The factory forwards its original caller as `route` to `Bootloader.executeWithSignature(route, calls, signature)`. The proxy verifies all signers active before the first call over one ordered request.
 
 | Allowed calls | Result | Nonce change |
 | --- | --- | ---: |
@@ -143,7 +143,7 @@ const abi = AbiCoder.defaultAbiCoder();
 const list = "tuple(address verifier,bytes key)[]";
 const initial = [[verifier, owner.address], [verifier, coOwner.address]];
 const next = [initial[0], [verifier, successor.address]];
-const proxy = await factory["getAddress((address,bytes)[])"](initial);
+const proxy = await factory["getAddress((address,bytes)[],uint256)"](initial, 0);
 const bootloader = await factory.bootloader();
 const boot = new Contract(proxy, bootInterface, factory.runner);
 const route = await factory.runner.getAddress();
@@ -172,7 +172,7 @@ const proof = await successor.signTypedData(domain, accept, {
 });
 const rotate = bootInterface.encodeFunctionData("setSigners", [next, ["0x", proof]]);
 const signed = await approval([owner, coOwner], before, [rotate]);
-await (await factory.createAccount(initial, [rotate], signed)).wait();
+await (await factory.createAccount(initial, 0, [rotate], signed)).wait();
 
 const init = modularInterface.encodeFunctionData("activate", [nextHash, []]);
 const migrate = bootInterface.encodeFunctionData("migrate(address,bytes)", [implementation, init]);
@@ -181,7 +181,7 @@ const sig = await approval([owner, successor], current, [migrate]);
 await (await boot.executeWithSignature(route, [migrate], sig)).wait();
 ```
 
-For a single transaction, use `approval([owner, coOwner], before, [rotate, migrate])` and supply both calls to `createAccount`. To deploy without any approvals, call `factory.create(initial)` and submit the signed rotation directly on the proxy at nonce zero. For ERC-4337, sign the installation first with the adapter route, then build and independently sign the UserOp as in the [hybrid test](test/OrderedSigners.t.sol).
+For a single transaction, use `approval([owner, coOwner], before, [rotate, migrate])` and supply both calls to `createAccount` with the same salt nonce. To deploy without any approvals, call `factory.create(initial, nonce)` and submit the signed rotation directly on the proxy at update nonce zero. For ERC-4337, sign the installation first with the adapter route, then build and independently sign the UserOp as in the [hybrid test](test/OrderedSigners.t.sol).
 
 For a migration, the [installation code](src/auth/AccountAuth.sol) checks that the destination has code and is distinct from the proxy and Bootloader. It switches the ERC-1967 implementation and calls the proxy with the signed initializer. The initializer sees the proxy as `msg.sender`. It must have at least a four-byte selector and revert on failure. A redirect to another implementation reverts. Bootloader does not require UUPS, a particular activation slot or a destination authority getter.
 
@@ -230,7 +230,7 @@ Both two-key Bunker examples deliberately grant **either key** authority. The Bo
 
 ### ERC-4337
 
-The [factory adapter](src/examples/transports/FactoryAdapters.sol) accepts the configured SenderCreator. Sign the Bootloader calls with the adapter as `route`, build `initCode = adapter[20] || abi.encodeCall(FactoryAdapter.createAccount, (initial, calls, signature))`, then sign the UserOp using the installed authority. The account has no scheme-specific retirement policy. Choose credentials suitable for every required signature. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
+The [factory adapter](src/examples/transports/FactoryAdapters.sol) accepts the configured SenderCreator. Sign the Bootloader calls with the adapter as `route`, build `initCode = adapter[20] || abi.encodeCall(FactoryAdapter.createAccount, (initial, nonce, calls, signature))`, then sign the UserOp using the installed authority. The account has no scheme-specific retirement policy. Choose credentials suitable for every required signature. Nonces cannot prevent exposure from dropped transactions, orphaned blocks or use on other chains.
 
 All current signers approve an ordinary UserOp over `Execution(bytes32 state,bytes32 userOpHash)`. For an update, use the proxy's `validationUpdateHash(userOpHash, change)` and encode `"BL01" || uint32_be(change.length) || change || framedSignatures`. The approval covers the entire `executeUpdates` call and the UserOp hash. Use empty `callData` for an update alone, including when removing ERC-4337 through itself.
 
