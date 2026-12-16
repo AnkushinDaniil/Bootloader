@@ -7,7 +7,6 @@ import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOper
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {LeanSphincsSigner as PQ} from "lean/test/utils/LeanSphincsSigner.sol";
 import {Bootloader} from "../src/Bootloader.sol";
-import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
@@ -195,7 +194,7 @@ contract OrderedSignersTest is FrameSetup, DelegationSetup {
         calls[1] = _installCalls(next, _one(_aa()))[0];
         // Possession proofs are raw. A framed proof is invalid even when the old list approved it.
         proofs[1] = _pack(raw);
-        calls[0] = abi.encodeCall(IPortableAccount.setSigners, (next, proofs));
+        calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         bytes memory sig = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, calls));
         vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 1));
         Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, sig));
@@ -204,7 +203,7 @@ contract OrderedSignersTest is FrameSetup, DelegationSetup {
         assertEq(_target(), address(core));
 
         proofs[1] = raw;
-        calls[0] = abi.encodeCall(IPortableAccount.setSigners, (next, proofs));
+        calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         sig = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, calls));
         Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, sig));
         assertEq(account.updateNonce(), 2);

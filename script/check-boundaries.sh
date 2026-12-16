@@ -5,13 +5,12 @@ cd "$(dirname "$0")/.."
 forge build --offline -q
 check_unit() {
   local artifact="out/$1.sol/$2.json"
-  jq -e --arg sources "$3" --arg methods "$4" --arg allow_sources "${5:-^$}" --arg allow_methods "${6:-^$}" '
-    (all(.metadata.sources | keys[]; (test($sources) | not) or test($allow_sources))) and
-    (all(.methodIdentifiers | keys[]; (test($methods) | not) or test($allow_methods)))
+  jq -e --arg sources "$3" --arg methods "$4" '
+    (all(.metadata.sources | keys[]; test($sources) | not)) and
+    (all(.methodIdentifiers | keys[]; test($methods) | not))
   ' "$artifact" >/dev/null || { echo "Unexpected dependency or selector in $2" >&2; exit 1; }
 }
 frames='[Ff]rame'
-native_frames='^src/frames/(Frames|NativeFrames|IFrameVerifier)\.sol$'
 aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthLib'
 batch_logic='BatchExecution|BatchTransport|/draft-ERC7821\.sol'
 batch="ERC7821|$batch_logic"
@@ -25,18 +24,12 @@ batch_methods='^execute\(|supportsExecutionMode'
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
-  # Only the shared instruction library and claim mapping can cross the Frames boundary.
+  # Only the ERC-7821 ABI and update encoding belong in the canonical deployment.
   forbidden="$methods|$transport_methods"
-  allowed='^$'
-  if [[ "$unit" == Bootloader ]]; then
-    allowed='^verify(Initial)?Frame\('
-  else
-    forbidden="$forbidden|$batch_methods"
-  fi
-  check_unit "$file" "$unit" "$frames|$aa|$batch_logic|$schemes|src/examples/|ERC7710" "$forbidden" \
-    "$native_frames" "$allowed"
+  if [[ "$unit" != Bootloader ]]; then forbidden="$forbidden|$batch_methods"; fi
+  check_unit "$file" "$unit" "$frames|$aa|$batch_logic|$schemes|src/examples/|ERC7710" "$forbidden"
 done
-# The portable preflight does not rely on ERC-165, UUPS or wallet-specific getters.
+# Target-specific readiness and authority checks stay out of canonical deployment.
 for unit in Bootloader BootloaderFactory; do
   check_unit "$unit" "$unit" 'IERC1822|UUPSUpgradeable|IERC165|ERC165Checker|IAccountSigner|EstimateVerifier' \
     'proxiableUUID|authorityHash|initialAuthority|supportsInterface'
@@ -47,12 +40,7 @@ diff -u \
   <(find src -type f \( -name '*.sol' -o -name '*.yul' \) ! -path 'src/examples/*' | LC_ALL=C sort)
 check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods|$batch_methods"
 check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/examples/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
-# Only the dedicated delegate uses ECDSA for setup and imports the 4337 route.
-check_unit Account7702 Account7702 "$frames|$schemes|TransportConfigs|Transport7710|Transport1271|src/Bootloader" \
-  "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature" \
-  '^lib/lean-account/lib/openzeppelin-contracts/contracts/utils/cryptography/ECDSA\.sol$'
-# Account7702 inherits the selector but always rejects proxiableUUID and checkSigners.
-# SponsoredSetupTest verifies both rejections. AccountModular remains the only UUPS target.
+# AccountModular is the only UUPS implementation shipped under src/examples.
 implementations=$(jq -r '
   select((.bytecode.object | length) > 2 and .methodIdentifiers["proxiableUUID()"] != null)
   | .metadata.settings.compilationTarget | to_entries[]
@@ -60,10 +48,7 @@ implementations=$(jq -r '
 ' out/*.sol/*.json | while read -r source contract; do
   if [[ -f "$source" ]]; then echo "$contract"; fi
 done)
-[[ "$(echo "$implementations" | LC_ALL=C sort)" == $'Account7702\nAccountModular' ]] || {
-  echo "Unexpected proxiableUUID implementations: $implementations" >&2
-  exit 1
-}
+[[ "$implementations" == AccountModular ]] || { echo "Expected AccountModular only, found $implementations" >&2; exit 1; }
 # Pin the portable actions and ERC-7821 entry points on both sides of a switch.
 common='{
   "checkSigners((address,bytes)[])":"76429de9",
@@ -95,15 +80,7 @@ for unit in Bootloader AccountModular; do
 done
 jq -e --argjson portable "$portable" '
   .methodIdentifiers == ($portable + {
-    "implementation()":"5c60da1b",
-    "initializeProxy((address,bytes)[],uint256)":"5d127d76",
-    "verifyInitialFrame((address,bytes)[],uint256)":"bfa83b17",
-    "verifyFrame()":"4334241b",
-    "setSigners((address,bytes)[])":"2be7fe01",
-    "setSignersAndMigrate((address,bytes)[],address,bytes)":"9377651f",
-    "migrationHash(address,address,bytes,uint256)":"00aa01ca",
-    "migrateSigned(address,bytes,uint256,bytes)":"5e3fcc9b",
-    "migrateWithClaim(address,bytes,uint256)":"67640ba2"
+    "initializeBootloader((address,bytes)[])":"f230edee"
   }) and all(.abi[]; .type != "fallback" and .type != "receive")
 ' out/Bootloader.sol/Bootloader.json >/dev/null
 updates=$(jq -cn --argjson common "$common" '$common + {
@@ -123,7 +100,6 @@ jq -e --argjson updates "$updates" --argjson portable "$portable" '
     "executorFor(address)":"76115692",
     "implementation()":"5c60da1b",
     "initialAuthority()":"bcb635fe",
-    "requiredActivationSlot()":"c84ca86f",
     "installTransport((address,bytes4[],address))":"51235b34",
     "removeTransport(address)":"353876a9",
     "setTransportExecutor(address,address)":"bc949c4c",
@@ -134,17 +110,8 @@ jq -e --argjson updates "$updates" --argjson portable "$portable" '
   })
 ' out/AccountModular.sol/AccountModular.json >/dev/null
 
-jq -e --slurpfile modular out/AccountModular.sol/AccountModular.json '
-  .methodIdentifiers == ($modular[0].methodIdentifiers + {
-    "initialize4337((address,bytes)[])":"77899d87",
-    "initializeSponsored4337((address,bytes)[],bytes)":"de10cfd6",
-    "sponsoredSetupHash(address,(address,bytes)[])":"51d6e661"
-  }) and
-  all(.abi[] | select(.name == "proxiableUUID" or .name == "checkSigners"); .stateMutability == "pure")
-' out/Account7702.sol/Account7702.json >/dev/null
-
 # Only ERC-4337 handles execute. The external ERC-7710 manager uses executeFromExecutor.
-module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates|Account7702)|Bootloader|auth/(KeyConfig|AccountAuth))"
+module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/(KeyConfig|AccountAuth))"
 module_methods="$management|proxiableUUID|migrate|setSigner|checkSigners|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signers?\(|authorityHash"
 check_unit Transport1271 Transport1271 "$module_sources|$frames|$aa|$batch|Transport4337|Transport7710|DelegationManager" "$module_methods|$frames|$delegation|^execute"
 check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710|Transport1271|EstimateVerifier" "$module_methods|$frames|$delegation"
@@ -172,20 +139,9 @@ while read -r method; do
     exit 1
   }
 done < <(jq -r '.abi[] | select(.type == "function") | .name' out/AccountModular.sol/AccountModular.json)
-reserved=$(sed -n '/function _reserved(/,/^    }/p' src/examples/Account7702.sol)
-[[ "$reserved" == *"super._reserved(s)"* ]]
-for method in initialize4337 initializeSponsored4337 sponsoredSetupHash; do
-  [[ "$reserved" == *"this.$method.selector"* ]]
-done
-check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch_logic" "$frames|$methods|$batch_methods" "$native_frames"
-# Only these two verifier examples expose the optional key-to-claim mapping.
+check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch_logic" "$frames|$methods|$batch_methods"
 for verifier in Secp256k1Verifier SphincsVerifier AllOfVerifier; do
-  check_unit Verifiers "$verifier" "$frames" "$frames" '^src/frames/IFrameVerifier\.sol$' '^frameClaim\(bytes\)$'
-  jq -e --arg verifier "$verifier" '
-    .methodIdentifiers == ({"verify(bytes,bytes32,bytes)":"024ad318"} +
-      if $verifier == "AllOfVerifier" then {} else {"frameClaim(bytes)":"b724781e"} end +
-      if $verifier == "SphincsVerifier" then {"primitive()":"7e7701e3"} else {} end)
-  ' "out/Verifiers.sol/$verifier.json" >/dev/null
+  check_unit Verifiers "$verifier" "$frames" "$frames"
 done
 check_unit FrameClaims FrameClaims "$module_sources|$aa|$batch|/FrameCode\.sol" '^$'
 create='{
@@ -194,9 +150,6 @@ create='{
 jq -e --argjson create "$create" '
   .methodIdentifiers == ($create + {
     "bootloader()":"f796dee6",
-    "deploy(bytes32)":"2b85ba38",
-    "createAndMigrateWithClaim((address,bytes)[],uint256,address,bytes,uint256)":"d9aec257",
-    "createAndMigrateWithSig((address,bytes)[],uint256,address,bytes,uint256,bytes)":"018a483d",
     "getAddress((address,bytes)[],uint256)":"8ddbe1b0",
     "create((address,bytes)[],uint256)":"a5920159"
   }) and all(.abi[]; .type != "fallback" and .type != "receive")

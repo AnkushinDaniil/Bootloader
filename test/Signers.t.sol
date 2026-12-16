@@ -4,7 +4,6 @@ pragma solidity ^0.8.28;
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {Bootloader} from "../src/Bootloader.sol";
-import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
@@ -175,7 +174,7 @@ contract SignerInstallationTest is AccountSetup {
     function testMissingSuccessorProofUnwindsFirstUse() public {
         Signer memory initial = _ecdsa(other);
         bytes[] memory calls = new bytes[](2);
-        calls[0] = abi.encodeCall(IPortableAccount.setSigners, (_list(_ecdsa(owner)), _proofs("")));
+        calls[0] = abi.encodeCall(Bootloader.setSigners, (_list(_ecdsa(owner)), _proofs("")));
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, _setup(_one(_aa()))));
         bytes memory approval =
             _sig(OTHER_KEY, _bootHash(issuer.getAddress(_list(initial), 0), address(this), initial, 0, calls));

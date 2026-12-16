@@ -9,89 +9,48 @@ import {Bootloader} from "./Bootloader.sol";
 import {AccountAuth} from "./auth/AccountAuth.sol";
 import {Signer, SignerLib} from "./auth/Signer.sol";
 
-/// @notice The factory is the only CREATE2 issuer, including for both transport adapters.
+/// @notice One CREATE2 issuer for every route. The ordered initial credentials and salt nonce vary by account.
 contract BootloaderFactory {
     Bootloader public immutable bootloader = new Bootloader();
-    bytes32 private immutable PROXY_HASH;
 
     event AccountCreated(address indexed account, bytes32 indexed initialSignerHash);
-    event ProxyDeployed(address indexed account, bytes32 indexed salt);
 
-    constructor() {
-        PROXY_HASH =
-            keccak256(abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(address(bootloader), bytes(""))));
-    }
-
-    function _salt(Signer[] calldata initial, uint256 deploymentNonce) private view returns (bytes32) {
+    function _creationCode(Signer[] calldata initial) private view returns (bytes memory) {
         SignerLib.check(initial);
-        return keccak256(abi.encode(initial, deploymentNonce));
+        bytes memory args = abi.encode(address(bootloader), abi.encodeCall(Bootloader.initializeBootloader, initial));
+        return bytes.concat(type(ERC1967Proxy).creationCode, args);
     }
 
-    function getAddress(Signer[] calldata initial, uint256 deploymentNonce) public view returns (address) {
-        return Create2.computeAddress(_salt(initial, deploymentNonce), PROXY_HASH);
+    function getAddress(Signer[] calldata initial, uint256 nonce) public view returns (address) {
+        return Create2.computeAddress(bytes32(nonce), keccak256(_creationCode(initial)));
     }
 
-    /// @notice Deferred deployment. The proxy has only its implementation slot until initializeProxy.
-    /// @dev No policy is accepted here. The proxy checks the preimage against its address.
-    function deploy(bytes32 salt) external returns (address account) {
-        account = _deploy(salt);
-        emit ProxyDeployed(account, salt);
+    /// @notice Permissionless deployment only. Existing accounts are returned without a call.
+    function create(Signer[] calldata initial, uint256 nonce) external returns (address) {
+        return _create(initial, nonce, false);
     }
 
-    function _deploy(bytes32 salt) private returns (address) {
-        return address(new ERC1967Proxy{salt: salt}(address(bootloader), ""));
-    }
-
-    /// @notice An existing address is always returned untouched, even after deferred deployment.
-    function create(Signer[] calldata initial, uint256 deploymentNonce) external returns (address) {
-        return _create(initial, deploymentNonce, false);
-    }
-
-    /// @notice Route-bound first use. Keep the adapter path independent of relay deadlines.
-    function createAccount(
-        Signer[] calldata initial,
-        uint256 deploymentNonce,
-        bytes[] calldata calls,
-        bytes calldata signature
-    ) external returns (address account) {
-        account = _create(initial, deploymentNonce, true);
+    /// @notice First use is atomic. A signer-only approval leaves the proxy on Bootloader.
+    /// @param calls The ordered Bootloader updates carried inside ERC-7821 opData.
+    function createAccount(Signer[] calldata initial, uint256 nonce, bytes[] calldata calls, bytes calldata signature)
+        external
+        returns (address account)
+    {
+        account = _create(initial, nonce, true);
         bytes memory opData = UpdateExecution.encodeOpData(msg.sender, calls, signature);
         IPortableAccount(account).execute(BATCH_OPDATA_MODE, abi.encode(new Call[](0), opData));
     }
 
-    function createAndMigrateWithSig(
-        Signer[] calldata initial,
-        uint256 deploymentNonce,
-        address target,
-        bytes calldata initData,
-        uint256 deadline,
-        bytes calldata signatures
-    ) external returns (address account) {
-        account = _create(initial, deploymentNonce, true);
-        Bootloader(account).migrateSigned(target, initData, deadline, signatures);
-    }
-
-    function createAndMigrateWithClaim(
-        Signer[] calldata initial,
-        uint256 deploymentNonce,
-        address target,
-        bytes calldata initData,
-        uint256 deadline
-    ) external returns (address account) {
-        account = _create(initial, deploymentNonce, true);
-        Bootloader(account).migrateWithClaim(target, initData, deadline);
-    }
-
-    function _create(Signer[] calldata initial, uint256 deploymentNonce, bool fresh) private returns (address account) {
-        bytes32 salt = _salt(initial, deploymentNonce);
-        account = Create2.computeAddress(salt, PROXY_HASH);
+    function _create(Signer[] calldata initial, uint256 nonce, bool fresh) private returns (address account) {
+        bytes memory code = _creationCode(initial);
+        bytes32 salt = bytes32(nonce);
+        account = Create2.computeAddress(salt, keccak256(code));
         if (account.code.length != 0) {
             require(!fresh, AccountAuth.AlreadyInitialized());
             return account;
         }
-        address deployed = _deploy(salt);
+        address deployed = Create2.deploy(0, salt, code);
         assert(deployed == account);
-        Bootloader(account).initializeProxy(initial, deploymentNonce);
         emit AccountCreated(account, keccak256(abi.encode(initial)));
     }
 }

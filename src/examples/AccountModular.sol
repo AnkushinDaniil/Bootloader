@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {BATCH_OPDATA_MODE} from "../Constants.sol";
 import {Call, UpdateExecution} from "../IPortableAccount.sol";
@@ -14,7 +15,6 @@ import {
     SIGNED_UPDATE_TYPEHASH,
     PENDING_CALLER_SLOT,
     PENDING_EXECUTION_SLOT,
-    ACTIVATION_SLOT,
     TRANSPORTS_SLOT
 } from "./ExampleConstants.sol";
 import {BatchExecution} from "./BatchExecution.sol";
@@ -54,14 +54,10 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     event TransportRemoved(address indexed module);
     event TransportExecutorChanged(address indexed module, address indexed previous, address indexed current);
 
-    function requiredActivationSlot() external pure returns (bytes32) {
-        return ACTIVATION_SLOT;
-    }
-
     /// @notice Migration has already installed the effective signer list and advanced the shared nonce.
     function activate(bytes32 expectedSigner, Transport[] calldata initial) external {
         require(_activation().value == 0, AlreadyInitialized());
-        require(msg.sender == address(this) && _implementation() == SELF, Unauthorized());
+        require(msg.sender == address(this) && ERC1967Utils.getImplementation() == SELF, Unauthorized());
         require(updateNonce() != 0 && expectedSigner == signerHash(), InvalidSetup());
         for (uint256 i; i < initial.length; ++i) {
             _install(initial[i]);
@@ -74,14 +70,14 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     }
 
     function implementation() external view returns (address) {
-        return _implementation();
+        return ERC1967Utils.getImplementation();
     }
 
     function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
         return mode == ATOMIC_BATCH_MODE || mode == BATCH_OPDATA_MODE;
     }
 
-    function _routes() internal pure returns (Routes storage routes) {
+    function _routes() private pure returns (Routes storage routes) {
         assembly ("memory-safe") { routes.slot := TRANSPORTS_SLOT }
     }
 
@@ -94,7 +90,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         return Transport(_hasRoutes(config) ? module : address(0), config.selectors, config.executor);
     }
 
-    function transportFor(bytes4 selector) public view virtual returns (address) {
+    function transportFor(bytes4 selector) external view returns (address) {
         return _routes().selector[selector];
     }
 
@@ -118,12 +114,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         ++_layout().updateNonce;
     }
 
-    /// @dev A delegate with a fixed initial route can use the installed selector list directly.
-    function _indexSelectors(address) internal view virtual returns (bool) {
-        return true;
-    }
-
-    function _install(Transport memory config) internal {
+    function _install(Transport calldata config) private {
         Routes storage routes = _routes();
         address module = config.module;
         ModuleRoutes storage installed = routes.installed[module];
@@ -132,11 +123,10 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
                 && (config.selectors.length != 0 || config.executor != address(0)),
             InvalidTransport()
         );
-        bool index = _indexSelectors(module);
         for (uint256 i; i < config.selectors.length; ++i) {
             bytes4 selector = config.selectors[i];
-            require(!_reserved(selector) && transportFor(selector) == address(0), SelectorUnavailable(selector));
-            if (index) routes.selector[selector] = module;
+            require(!_reserved(selector) && routes.selector[selector] == address(0), SelectorUnavailable(selector));
+            routes.selector[selector] = module;
         }
         installed.selectors = config.selectors;
         if (config.executor != address(0)) _bindExecutor(routes, module, config.executor);
@@ -256,7 +246,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     /// @dev The authorization is uint256(deadline) || framed signatures. Every request must update
     /// the account so that the authority hash changes before any application code runs.
     function _executeSigned(bytes calldata executionData) private {
-        require(_implementation() == SELF, Unauthorized());
+        require(ERC1967Utils.getImplementation() == SELF, Unauthorized());
         (Call[] calldata calls, UpdateExecution.OpData calldata op) = UpdateExecution.decode(executionData);
         require(op.route == address(0) || op.route == msg.sender, Unauthorized());
         bytes calldata auth = op.authorization;
@@ -279,12 +269,12 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     fallback(bytes calldata) external payable returns (bytes memory result) {
         _idle();
         Routes storage routes = _routes();
-        address module = transportFor(msg.sig);
+        address module = routes.selector[msg.sig];
         require(module != address(0), SelectorUnavailable(msg.sig));
         result = _dispatch(module);
         // A validation-time change must leave an executor for the very same pending operation.
-        if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0 && _implementation() == SELF) {
-            require(routes.executor[msg.sender] == module && transportFor(msg.sig) == module, InvalidTransport());
+        if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0 && ERC1967Utils.getImplementation() == SELF) {
+            require(routes.executor[msg.sender] == module && routes.selector[msg.sig] == module, InvalidTransport());
         }
     }
 
@@ -295,12 +285,11 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     }
 
     /// @dev Solidity handles these selectors before fallback. Reject misleading registrations.
-    function _reserved(bytes4 s) internal pure virtual returns (bool) {
+    function _reserved(bytes4 s) private pure returns (bool) {
         return s == 0 || s == this.supportsInterface.selector || s == this.execute.selector
             || s == this.supportsExecutionMode.selector || s == this.activate.selector
-            || s == this.requiredActivationSlot.selector || s == this.initialAuthority.selector
-            || s == this.implementation.selector || s == this.installTransport.selector
-            || s == this.removeTransport.selector || s == this.transport.selector
+            || s == this.initialAuthority.selector || s == this.implementation.selector
+            || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
             || s == this.setTransportExecutor.selector || s == this.transportExecutor.selector
             || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.setSigners.selector || s == this.updateImplementation.selector

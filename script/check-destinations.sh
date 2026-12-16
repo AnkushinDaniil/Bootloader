@@ -11,4 +11,4 @@ fi
 git -C "$framework" diff --exit-code "$commit" -- \
   broadcast/DeployDelegationFramework.s.sol/1/run-latest.json \
   broadcast/DeployCaveatEnforcers.s.sol/1/run-1743424334.json
-forge test --offline --match-contract '^(Transport7710Test|Transport1271Test|DestinationsTest|KeyConfigTest)$'
+forge test --offline --match-contract '^(Transport7710Test|Transport1271Test)$'

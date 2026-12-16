@@ -6,8 +6,8 @@ import {FrameModel} from "./helpers/FrameModel.sol";
 import {StandardOnly} from "./helpers/StandardOnly.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {FrameClaims} from "../src/examples/transports/frames/FrameClaims.sol";
-import {IFrameVerifier} from "../src/frames/IFrameVerifier.sol";
-import {FrameConstants as Frames} from "../src/frames/Frames.sol";
+import {IFrameVerifier} from "../src/examples/transports/frames/IFrameVerifier.sol";
+import {FrameConstants as Frames} from "../src/examples/ExampleConstants.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
@@ -192,7 +192,7 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x61e1f31fdb0e3b2a5c5c2ed40e6f95a5f116de5f68f5baa749de465a11be64d5);
+        assertEq(_frameHash(req), 0x3de34b8738fd3802664d7f405e4d32b5b92834019f0fafb791f07569a9cf57db);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {
