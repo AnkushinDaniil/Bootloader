@@ -40,37 +40,37 @@ contract SharedAuthorityTest is AccountSetup {
         _direct(_aa());
         bytes memory keys = _proven(other, OTHER_KEY);
         bytes memory code = _code(nextImplementation, "");
-        bytes memory pair = _pair(1, keys, code);
-        bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(pair, DEADLINE));
+        bytes[] memory pair = _updates(keys, code);
+        bytes memory signature = _sig(OWNER_KEY, _updateHash(account, pair, DEADLINE));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(_single(1, keys), DEADLINE, signature);
-        bytes memory reversed = _pair(1, code, keys);
+        account.execute(OPDATA, _signedData(_updates(keys), DEADLINE, signature));
+        bytes[] memory reversed = _updates(code, keys);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(reversed, DEADLINE, signature);
-        bytes memory signedReversed = _sig(OWNER_KEY, account.signedUpdateHash(reversed, DEADLINE));
+        account.execute(OPDATA, _signedData(reversed, DEADLINE, signature));
+        bytes memory signedReversed = _sig(OWNER_KEY, _updateHash(account, reversed, DEADLINE));
         vm.expectRevert(AccountUpdates.InvalidUpdates.selector);
-        account.executeWithSignature(reversed, DEADLINE, signedReversed);
+        account.execute(OPDATA, _signedData(reversed, DEADLINE, signedReversed));
         assertEq(account.updateNonce(), 1);
-        account.executeWithSignature(pair, DEADLINE, signature);
+        account.execute(OPDATA, _signedData(pair, DEADLINE, signature));
         assertEq(account.updateNonce(), 3);
         assertEq(_target(), nextImplementation);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(pair, DEADLINE, signature);
+        account.execute(OPDATA, _signedData(pair, DEADLINE, signature));
     }
 
-    function testSignedRouteIsUpdateOnlyAndExpiryIsNotPartOfFirstUse() public {
+    function testSignedRouteRequiresAnUpdateAndExpiryIsNotPartOfFirstUse() public {
         vm.warp(DEADLINE + 1);
         _direct(_aa());
-        bytes memory upgrade = _single(1, _code(nextImplementation, ""));
-        bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(upgrade, DEADLINE));
+        bytes[] memory upgrade = _updates(_code(nextImplementation, ""));
+        bytes memory approval = _sig(OWNER_KEY, _updateHash(account, upgrade, DEADLINE));
         vm.expectRevert(AccountUpdates.Expired.selector);
-        account.executeWithSignature(upgrade, DEADLINE, approval);
-        bytes memory app = _mark();
+        account.execute(OPDATA, _signedData(upgrade, DEADLINE, approval));
+        bytes[] memory app = _updates(_mark());
         uint256 expiry = block.timestamp + 10;
-        bytes memory signedApp = _sig(OWNER_KEY, account.signedUpdateHash(app, expiry));
+        bytes memory signedApp = _sig(OWNER_KEY, _updateHash(account, app, expiry));
         vm.expectRevert(AccountUpdates.InvalidUpdates.selector);
-        account.executeWithSignature(app, expiry, signedApp);
+        account.execute(OPDATA, _signedData(app, expiry, signedApp));
         vm.expectRevert(AccountUpdates.Unauthorized.selector);
         account.updateImplementation(nextImplementation, "");
         assertEq(marker.hits(), 0);
@@ -79,14 +79,14 @@ contract SharedAuthorityTest is AccountSetup {
 
     function testApprovalCannotReviveWhenImplementationAndSignersAreRestored() public {
         _direct(_aa());
-        bytes memory first = _single(1, _code(nextImplementation, ""));
-        bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(first, DEADLINE));
-        _receipt(_update(first, "", OWNER_KEY), true);
-        _signed(_single(2, _code(implementation, "")), OWNER_KEY);
+        bytes[] memory first = _updates(_code(nextImplementation, ""));
+        bytes memory signature = _sig(OWNER_KEY, _updateHash(account, first, DEADLINE));
+        _receipt(_update(_single(1, first[0]), "", OWNER_KEY), true);
+        _signed(_updates(_code(implementation, "")), OWNER_KEY);
         assertEq(_target(), implementation);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(first, DEADLINE, signature);
+        account.execute(OPDATA, _signedData(first, DEADLINE, signature));
         assertEq(account.updateNonce(), 3);
     }
 }

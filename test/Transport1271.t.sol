@@ -121,8 +121,8 @@ contract Transport1271Test is AccountSetup, DelegationSetup {
         vm.expectRevert(IMetaMask.InvalidERC1271Signature.selector);
         _redeem(grant, data);
         grant.salt--;
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
-        _signed(_single(2, _proven(owner, OWNER_KEY)), OTHER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(owner, OWNER_KEY)), OTHER_KEY);
         vm.expectRevert(IMetaMask.InvalidERC1271Signature.selector);
         _redeem(grant, data);
         assertEq(marker.hits(), 0);

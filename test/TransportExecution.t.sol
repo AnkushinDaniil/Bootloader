@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import {UpdateExecution} from "../src/IPortableAccount.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {BatchExecution} from "../src/examples/BatchExecution.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
@@ -87,18 +88,37 @@ contract TransportExecutionTest is FrameSetup {
         assertEq(reason, abi.encodeWithSelector(AccountModular.PendingExecution.selector));
     }
 
+    function testOnlySelfCanOmitOpDataInOptionalMode() public {
+        _direct(_aa());
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
+        bytes memory batch = abi.encode(calls);
+        vm.expectRevert(UpdateExecution.InvalidExecutionData.selector);
+        account.execute(OPDATA, batch);
+        vm.prank(EP);
+        vm.expectRevert(UpdateExecution.InvalidExecutionData.selector);
+        account.execute(OPDATA, batch);
+        vm.prank(proxy);
+        vm.expectRevert(UpdateExecution.InvalidExecutionData.selector);
+        account.execute(OPDATA, abi.encode(calls, bytes("")));
+        vm.prank(proxy);
+        account.execute(OPDATA, batch);
+        assertEq(marker.hits(), 1);
+        assertEq(marker.lastCaller(), proxy);
+        assertEq(account.updateNonce(), 1);
+    }
+
     function testSelfRejectsUnsupportedModesAndNoncanonicalBatches() public {
         _direct();
         assertTrue(account.supportsExecutionMode(BASIC));
-        bytes32 opData = hex"01000000000078210001";
         bytes32 nested = hex"01000000000078210002";
-        assertFalse(account.supportsExecutionMode(opData));
+        assertTrue(account.supportsExecutionMode(OPDATA));
         assertFalse(account.supportsExecutionMode(nested));
         Execution[] memory calls = new Execution[](2);
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         calls[1] = calls[0];
         vm.expectCall(address(marker), calls[0].callData, 0);
-        _rejectBatch(abi.encodeCall(IERC7821.execute, (opData, abi.encode(calls))));
+        _rejectBatch(abi.encodeCall(IERC7821.execute, (OPDATA, bytes.concat(abi.encode(calls), hex"00"))));
         _rejectBatch(abi.encodeCall(IERC7821.execute, (nested, abi.encode(calls))));
         _rejectBatch(abi.encodeCall(IERC7821.execute, (BASIC, abi.encode(new Execution[](0)))));
         _rejectBatch(bytes.concat(_mark(), hex"00"));

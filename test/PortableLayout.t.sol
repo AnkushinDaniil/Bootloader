@@ -100,8 +100,9 @@ contract PortableLayoutTest is AccountSetup {
         calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         bytes32 hash = _bootHash(proxy, address(this), initial, 0, calls);
         Bootloader(proxy)
-            .executeWithSignature(
-                address(this), calls, bytes.concat(_sig(OWNER_KEY, hash), _pack(PQ.sign(pq, hash, 0)))
+            .execute(
+                OPDATA,
+                _bootData(address(this), calls, bytes.concat(_sig(OWNER_KEY, hash), _pack(PQ.sign(pq, hash, 0))))
             );
         _repeat(initial);
         _checkLayout(next, 1, address(core));
@@ -109,7 +110,7 @@ contract PortableLayoutTest is AccountSetup {
         calls = _migration(implementation, init);
         hash = _bootHash(proxy, address(this), next, 1, calls);
         bytes memory signatures = bytes.concat(_pack(PQ.sign(pq, hash, 0)), _sig(OTHER_KEY, hash));
-        Bootloader(proxy).executeWithSignature(address(this), calls, signatures);
+        Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, signatures));
         _repeat(initial);
         _checkLayout(next, 2, implementation);
         assertEq(account.signerHash(), keccak256(abi.encode(next)));
@@ -161,8 +162,11 @@ contract PortableLayoutTest is AccountSetup {
 
         bytes memory setup = _setup(_one(_aa()));
         Bootloader(proxy)
-            .executeWithSignature(
-                address(this), _migration(implementation, setup), _approval(address(this), implementation, setup)
+            .execute(
+                OPDATA,
+                _bootData(
+                    address(this), _migration(implementation, setup), _approval(address(this), implementation, setup)
+                )
             );
         assertEq(account.authorityHash(), keccak256(abi.encode(implementation, uint256(1), initial)));
         assertEq(vm.load(proxy, oldKey), verifier);

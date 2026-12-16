@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {ERC7579Utils} from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {Call} from "../../IPortableAccount.sol";
 import {ATOMIC_BATCH_MODE, BATCH_TRY, SINGLE_DEFAULT, SINGLE_TRY, SINGLE_HEADER_SIZE} from "../ExampleConstants.sol";
 import {BatchExecution} from "../BatchExecution.sol";
 import {Transport} from "./Transport.sol";

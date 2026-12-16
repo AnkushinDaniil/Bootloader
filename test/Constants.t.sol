@@ -29,7 +29,7 @@ contract ConstantsTest is AccountSetup {
         );
         assertEq(vm.load(proxy, ACTIVATION_SLOT), initial);
         assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 1);
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         assertEq(vm.load(proxy, ACTIVATION_SLOT), initial);
         assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 2);
         assertEq(account.signers()[0].key, abi.encodePacked(other));

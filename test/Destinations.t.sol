@@ -105,16 +105,16 @@ contract DestinationsTest is AccountSetup {
             bytes memory bad = abi.encodeCall(
                 ReadableDestination.initialize, (_list(_ecdsa(i == 0 ? other : owner)), i == 0 ? expected : bytes32(0))
             );
-            bytes memory update = _single(1, _code(target, bad));
-            bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(update, DEADLINE));
+            bytes[] memory update = _updates(_code(target, bad));
+            bytes memory sig = _sig(OWNER_KEY, _updateHash(account, update, DEADLINE));
             vm.expectRevert(AccountAuth.InvalidImplementation.selector);
-            account.executeWithSignature(update, DEADLINE, sig);
+            account.execute(OPDATA, _signedData(update, DEADLINE, sig));
             assertEq(_target(), implementation);
             assertEq(account.updateNonce(), 1);
             assertEq(account.signerHash(), expected);
         }
         bytes memory setup = abi.encodeCall(ReadableDestination.initialize, (_list(_ecdsa(owner)), expected));
-        _signed(_single(1, _code(target, setup)), OWNER_KEY);
+        _signed(_updates(_code(target, setup)), OWNER_KEY);
         assertEq(_target(), target);
         assertEq(IAccountSigner(proxy).signerHash(), expected);
         assertEq(IAccountSigner(proxy).signers()[0].key, abi.encodePacked(owner));
@@ -129,10 +129,10 @@ contract DestinationsTest is AccountSetup {
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         for (uint256 i; i < 2; ++i) {
-            bytes memory change = _single(1, _code(target, i == 0 ? bytes("") : init));
-            bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+            bytes[] memory change = _updates(_code(target, i == 0 ? bytes("") : init));
+            bytes memory signature = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
             vm.expectRevert(AccountAuth.InvalidImplementation.selector);
-            account.executeWithSignature(change, DEADLINE, signature);
+            account.execute(OPDATA, _signedData(change, DEADLINE, signature));
             assertEq(_target(), implementation);
             assertEq(account.updateNonce(), 1);
         }
@@ -177,16 +177,16 @@ contract DestinationsTest is AccountSetup {
 
         _direct(_aa());
         bytes memory rotation = _proven(other, OTHER_KEY);
-        bytes memory change = _pair(1, rotation, _code(target, init));
-        bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(rotation, _code(target, init));
+        bytes memory signature = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         vm.expectRevert(ListDestination.InvalidList.selector);
-        account.executeWithSignature(change, DEADLINE, signature);
+        account.execute(OPDATA, _signedData(change, DEADLINE, signature));
         assertEq(_target(), implementation);
         assertEq(account.updateNonce(), 1);
         assertEq(abi.encode(account.signers()), abi.encode(_list(_ecdsa(owner))));
 
         init = abi.encodeCall(ListDestination.initialize, _list(_ecdsa(other)));
-        _signed(_pair(1, rotation, _code(target, init)), OWNER_KEY);
+        _signed(_updates(rotation, _code(target, init)), OWNER_KEY);
         assertEq(_target(), target);
         assertEq(uint256(vm.load(proxy, SIGNER_STORAGE)), 1);
         assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 3);

@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {BATCH_OPDATA_MODE} from "./Constants.sol";
+import {Call, IPortableAccount, UpdateExecution} from "./IPortableAccount.sol";
 import {Bootloader} from "./Bootloader.sol";
 import {AccountAuth} from "./auth/AccountAuth.sol";
 import {Signer, SignerLib} from "./auth/Signer.sol";
@@ -29,12 +31,14 @@ contract BootloaderFactory {
     }
 
     /// @notice First use is atomic. A signer-only approval leaves the proxy on Bootloader.
+    /// @param calls The ordered Bootloader updates carried inside ERC-7821 opData.
     function createAccount(Signer[] calldata initial, uint256 nonce, bytes[] calldata calls, bytes calldata signature)
         external
         returns (address account)
     {
         account = _create(initial, nonce, true);
-        Bootloader(account).executeWithSignature(msg.sender, calls, signature);
+        bytes memory opData = UpdateExecution.encodeOpData(msg.sender, calls, signature);
+        IPortableAccount(account).execute(BATCH_OPDATA_MODE, abi.encode(new Call[](0), opData));
     }
 
     function _create(Signer[] calldata initial, uint256 nonce, bool fresh) private returns (address account) {

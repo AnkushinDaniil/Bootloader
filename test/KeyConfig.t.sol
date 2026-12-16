@@ -45,14 +45,14 @@ contract KeyConfigTest is AccountSetup {
             address(uint160(uint256(vm.load(proxy, keccak256(abi.encode(SIGNER_STORAGE)))))), address(ecdsaVerifier)
         );
         bytes memory setup = abi.encodeCall(EncodedKeyAccount.importSigner, ());
-        _signed(_single(1, _code(next, setup)), OWNER_KEY);
+        _signed(_updates(_code(next, setup)), OWNER_KEY);
         assertEq(_target(), next);
         assertEq(account.signerHash(), hash);
         assertEq(account.updateNonce(), 2);
         assertEq(vm.load(proxy, SIGNER_STORAGE), 0);
         assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 2);
         _receipt(_ordinary(), true);
-        _signed(_single(2, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(account.updateNonce(), 3);
         assertEq(vm.load(proxy, SIGNER_STORAGE), 0);
@@ -67,10 +67,10 @@ contract KeyConfigTest is AccountSetup {
     function testChangingStorageWithoutImportingTheKeyReverts() public {
         _direct(_aa());
         address next = _deploy("KeyConfig.t.sol:EncodedKeyAccount", "");
-        bytes memory execution = _single(1, _code(next, ""));
-        bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(execution, DEADLINE));
+        bytes[] memory execution = _updates(_code(next, ""));
+        bytes memory approval = _sig(OWNER_KEY, _updateHash(account, execution, DEADLINE));
         vm.expectRevert(AccountAuth.InvalidImplementation.selector);
-        account.executeWithSignature(execution, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(execution, DEADLINE, approval));
         assertEq(account.updateNonce(), 1);
         assertEq(account.authorityHash(), account.initialAuthority());
         assertEq(_target(), implementation);

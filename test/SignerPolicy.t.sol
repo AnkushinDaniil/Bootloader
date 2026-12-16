@@ -43,31 +43,31 @@ contract SignerPolicyTest is AccountSetup {
         malformed[9] = bytes.concat(a, _sig(OTHER_KEY, keccak256("different digest")));
         for (uint256 i; i < malformed.length; ++i) {
             vm.expectRevert(Bootloader.InvalidSignature.selector);
-            Bootloader(proxy).executeWithSignature(address(this), calls, malformed[i]);
+            Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, malformed[i]));
             assertEq(account.updateNonce(), 0);
             assertEq(_target(), address(core));
         }
-        Bootloader(proxy).executeWithSignature(address(this), calls, bytes.concat(a, b));
+        Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, bytes.concat(a, b)));
         assertEq(account.updateNonce(), 1);
-        bytes memory change = _pair(1, _keys(_ecdsa(other)), _code(nextImplementation, ""));
-        digest = account.signedUpdateHash(change, DEADLINE);
+        bytes[] memory change = _updates(_keys(_ecdsa(other)), _code(nextImplementation, ""));
+        digest = _updateHash(account, change, DEADLINE);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(change, DEADLINE, _sig(OTHER_KEY, digest));
+        account.execute(OPDATA, _signedData(change, DEADLINE, _sig(OTHER_KEY, digest)));
         assertEq(abi.encode(account.signers()), abi.encode(list));
-        account.executeWithSignature(change, DEADLINE, _both(digest));
+        account.execute(OPDATA, _signedData(change, DEADLINE, _both(digest)));
         assertEq(account.updateNonce(), 3);
         assertEq(_target(), nextImplementation);
         assertEq(abi.encode(account.signers()), abi.encode(_list(_ecdsa(other))));
     }
 
-    function _change(Signer[] memory next, bytes[] memory proofs) private pure returns (bytes memory) {
-        return _single(1, abi.encodeCall(AccountUpdates.updateSigners, (next, proofs)));
+    function _change(Signer[] memory next, bytes[] memory proofs) private pure returns (bytes[] memory) {
+        return _updates(abi.encodeCall(AccountUpdates.updateSigners, (next, proofs)));
     }
 
-    function _badRotation(bytes memory change, bytes memory reason) private {
-        bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+    function _badRotation(bytes[] memory change, bytes memory reason) private {
+        bytes memory sig = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         vm.expectRevert(reason);
-        account.executeWithSignature(change, DEADLINE, sig);
+        account.execute(OPDATA, _signedData(change, DEADLINE, sig));
         assertEq(account.updateNonce(), 1);
         assertEq(account.authorityHash(), account.initialAuthority());
     }
@@ -104,10 +104,12 @@ contract SignerPolicyTest is AccountSetup {
         assertEq(abi.encode(account.signers()), abi.encode(next));
         assertEq(account.updateNonce(), 2);
         Signer[] memory reversed = _two(third, other);
-        bytes memory update =
-            _single(2, abi.encodeCall(AccountUpdates.updateSigners, (reversed, new bytes[](reversed.length))));
-        bytes32 hash = account.signedUpdateHash(update, DEADLINE);
-        account.executeWithSignature(update, DEADLINE, bytes.concat(_sig(OTHER_KEY, hash), _sig(thirdKey, hash)));
+        bytes[] memory update =
+            _updates(abi.encodeCall(AccountUpdates.updateSigners, (reversed, new bytes[](reversed.length))));
+        bytes32 hash = _updateHash(account, update, DEADLINE);
+        account.execute(
+            OPDATA, _signedData(update, DEADLINE, bytes.concat(_sig(OTHER_KEY, hash), _sig(thirdKey, hash)))
+        );
         assertEq(abi.encode(account.signers()), abi.encode(reversed));
         assertEq(account.updateNonce(), 3);
     }
@@ -131,8 +133,11 @@ contract SignerPolicyTest is AccountSetup {
 
         init = _setup(_one(_aa()));
         Bootloader(proxy)
-            .executeWithSignature(
-                address(this), _migration(implementation, init), _approval(address(this), implementation, init)
+            .execute(
+                OPDATA,
+                _bootData(
+                    address(this), _migration(implementation, init), _approval(address(this), implementation, init)
+                )
             );
         _receipt(_ordinary(), true);
         assertEq(account.updateNonce(), 1);

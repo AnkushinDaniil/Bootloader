@@ -5,8 +5,18 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
-import {ATOMIC_BATCH_MODE, PENDING_CALLER_SLOT, PENDING_EXECUTION_SLOT, TRANSPORTS_SLOT} from "./ExampleConstants.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {BATCH_OPDATA_MODE} from "../Constants.sol";
+import {Call, UpdateExecution} from "../IPortableAccount.sol";
+import {Signer, SignerLib} from "../auth/Signer.sol";
+import {
+    ATOMIC_BATCH_MODE,
+    CALL_TYPEHASH,
+    SIGNED_UPDATE_TYPEHASH,
+    PENDING_CALLER_SLOT,
+    PENDING_EXECUTION_SLOT,
+    TRANSPORTS_SLOT
+} from "./ExampleConstants.sol";
 import {BatchExecution} from "./BatchExecution.sol";
 import {AccountUpdates} from "./AccountUpdates.sol";
 
@@ -64,7 +74,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     }
 
     function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
-        return mode == ATOMIC_BATCH_MODE;
+        return mode == ATOMIC_BATCH_MODE || mode == BATCH_OPDATA_MODE;
     }
 
     function _routes() private pure returns (Routes storage routes) {
@@ -168,19 +178,92 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         require(PENDING_EXECUTION_SLOT.asBytes32().tload() == 0, PendingExecution());
     }
 
-    /// @dev Self-calls are native. External callers must use a registered transport.
-    function execute(bytes32, bytes calldata) external payable {
+    /// @notice Approve the ordered updates and any application calls as one expiring request.
+    /// @param route The named relayer, or zero to allow any relayer.
+    function signedUpdateHash(address route, bytes[] calldata updates, Call[] calldata calls, uint256 deadline)
+        external
+        view
+        returns (bytes32)
+    {
+        return _signedUpdateHash(authorityHash(), route, updates, calls, deadline);
+    }
+
+    function _signedUpdateHash(
+        bytes32 state,
+        address route,
+        bytes[] calldata updates,
+        Call[] calldata calls,
+        uint256 deadline
+    ) private view returns (bytes32) {
+        bytes32[] memory changes = new bytes32[](updates.length);
+        for (uint256 i; i < updates.length; ++i) {
+            changes[i] = keccak256(updates[i]);
+        }
+        bytes32[] memory actions = new bytes32[](calls.length);
+        for (uint256 i; i < calls.length; ++i) {
+            Call calldata item = calls[i];
+            actions[i] = keccak256(abi.encode(CALL_TYPEHASH, item.target, item.value, keccak256(item.data)));
+        }
+        return _typed(
+            keccak256(
+                abi.encode(
+                    SIGNED_UPDATE_TYPEHASH,
+                    state,
+                    route,
+                    keccak256(abi.encodePacked(changes)),
+                    keccak256(abi.encodePacked(actions)),
+                    deadline
+                )
+            )
+        );
+    }
+
+    /// @dev Signed updates are native even with no transports. Ordinary batches keep the caller's route.
+    function execute(bytes32 mode, bytes calldata executionData) external payable {
+        if (mode == BATCH_OPDATA_MODE) {
+            require(msg.value == 0, Unauthorized());
+            // Only a self-call may omit opData and use the single-argument abi.encode(calls) form.
+            if (msg.sender != address(this) || bytes32(executionData) != bytes32(uint256(32))) {
+                _idle();
+                _executeSigned(executionData);
+                return;
+            }
+        }
         require(_activation().value != 0 && !_reentrancyGuardEntered(), Unauthorized());
         if (PENDING_EXECUTION_SLOT.asBytes32().tload() != 0) {
             require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
         }
         if (msg.sender == address(this)) {
-            _run(_checkedBatch(msg.data, this.execute.selector, ATOMIC_BATCH_MODE), false);
+            require(supportsExecutionMode(mode), InvalidApplication());
+            _run(_checkedBatch(msg.data, this.execute.selector, mode), false);
             return;
         }
         address module = _routes().executor[msg.sender];
         require(module != address(0), Unauthorized());
         _dispatch(module);
+    }
+
+    /// @dev The authorization is uint256(deadline) || framed signatures. Every request must update
+    /// the account so that the authority hash changes before any application code runs.
+    function _executeSigned(bytes calldata executionData) private {
+        require(ERC1967Utils.getImplementation() == SELF, Unauthorized());
+        (Call[] calldata calls, UpdateExecution.OpData calldata op) = UpdateExecution.decode(executionData);
+        require(op.route == address(0) || op.route == msg.sender, Unauthorized());
+        bytes calldata auth = op.authorization;
+        require(auth.length >= 32, InvalidSignature());
+        uint256 deadline = uint256(bytes32(auth[:32]));
+        require(block.timestamp <= deadline, Expired());
+        Signer[] memory current = _signers();
+        bytes32 digest = _signedUpdateHash(_authorityHash(current), op.route, op.updates, calls, deadline);
+        require(SignerLib.validate(current, digest, auth[32:]), InvalidSignature());
+        Call[] memory batch = calls;
+        _checkTargets(batch);
+        _runUpdates(op.updates, batch.length == 0);
+        if (batch.length != 0) _runSignedBatch(batch);
+    }
+
+    function _runSignedBatch(Call[] memory calls) private nonReentrant {
+        _run(calls, false);
     }
 
     fallback(bytes calldata) external payable returns (bytes memory result) {
@@ -209,7 +292,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
             || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
             || s == this.setTransportExecutor.selector || s == this.transportExecutor.selector
             || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
-            || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
+            || s == this.setSigners.selector || s == this.updateImplementation.selector
             || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signers.selector
             || s == this.checkSigners.selector || s == this.signerHash.selector || s == this.authorityHash.selector
             || s == this.updateNonce.selector || s == this.keyProofHash.selector || s == this.signedUpdateHash.selector
