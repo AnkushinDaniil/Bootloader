@@ -12,6 +12,7 @@ import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {Signer} from "../../src/auth/Signer.sol";
 import {Bootloader} from "../../src/Bootloader.sol";
+import {Call} from "../../src/IPortableAccount.sol";
 import {BootloaderFactory} from "../../src/BootloaderFactory.sol";
 import {AccountUpdates} from "../../src/examples/AccountUpdates.sol";
 import {FrameCode} from "../fixtures/FrameCode.sol";
@@ -51,6 +52,7 @@ abstract contract AccountSetup is Test {
     uint256 internal constant OTHER_KEY = 0xb0b;
     uint256 internal constant DEADLINE = type(uint48).max;
     bytes32 internal constant BASIC = bytes32(bytes1(0x01));
+    bytes32 internal constant OPDATA = hex"01000000000078210001";
     EntryPoint internal ep;
     BootloaderFactory internal issuer;
     Bootloader internal core;
@@ -180,16 +182,46 @@ abstract contract AccountSetup is Test {
         return _pack(_raw(key, digest));
     }
 
-    function _single(uint256 epoch, bytes memory update) internal pure returns (bytes memory) {
-        bytes[] memory calls = new bytes[](1);
+    function _updates(bytes memory update) internal pure returns (bytes[] memory calls) {
+        calls = new bytes[](1);
         calls[0] = update;
-        return abi.encodeCall(AccountUpdates.executeUpdates, (epoch, calls));
+    }
+
+    function _updates(bytes memory keys, bytes memory code) internal pure returns (bytes[] memory calls) {
+        calls = new bytes[](2);
+        (calls[0], calls[1]) = (keys, code);
+    }
+
+    function _single(uint256 epoch, bytes memory update) internal pure returns (bytes memory) {
+        return abi.encodeCall(AccountUpdates.executeUpdates, (epoch, _updates(update)));
     }
 
     function _pair(uint256 epoch, bytes memory keys, bytes memory code) internal pure returns (bytes memory) {
-        bytes[] memory calls = new bytes[](2);
-        (calls[0], calls[1]) = (keys, code);
-        return abi.encodeCall(AccountUpdates.executeUpdates, (epoch, calls));
+        return abi.encodeCall(AccountUpdates.executeUpdates, (epoch, _updates(keys, code)));
+    }
+
+    function _bootData(address route, bytes[] memory updates, bytes memory signatures)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(new Execution[](0), abi.encode(route, updates, signatures));
+    }
+
+    function _signedData(bytes[] memory updates, uint256 deadline, bytes memory signatures)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return _bootData(address(0), updates, abi.encodePacked(deadline, signatures));
+    }
+
+    function _updateHash(AccountModular wallet, bytes[] memory updates, uint256 deadline)
+        internal
+        view
+        returns (bytes32)
+    {
+        return wallet.signedUpdateHash(address(0), updates, new Call[](0), deadline);
     }
 
     function _keys(Signer memory next) internal pure returns (bytes memory) {
@@ -297,7 +329,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _manage(bytes memory change) internal {
-        _signed(_single(account.updateNonce(), change), OWNER_KEY);
+        _signed(_updates(change), OWNER_KEY);
     }
 
     function _setup(AccountModular.Transport[] memory configs) internal view returns (bytes memory) {
@@ -339,9 +371,9 @@ abstract contract AccountSetup is Test {
         assertEq(account.initialAuthority(), account.authorityHash());
     }
 
-    function _signed(bytes memory execution, uint256 key) internal {
-        bytes memory approval = _sig(key, account.signedUpdateHash(execution, DEADLINE));
-        account.executeWithSignature(execution, DEADLINE, approval);
+    function _signed(bytes[] memory updates, uint256 key) internal {
+        bytes memory approval = _sig(key, _updateHash(account, updates, DEADLINE));
+        account.execute(OPDATA, _signedData(updates, DEADLINE, approval));
     }
 
     function _app(bytes memory payload) internal view returns (bytes memory) {

@@ -5,6 +5,9 @@ pragma solidity ^0.8.28;
 // leanaccount.storage.LeanAccount
 bytes32 constant SIGNER_STORAGE = 0x5c08e982f7811d8b28e0836222868ad6f68ac86c2eb628c4952fc30085a29b00;
 
+// ERC-7821 single atomic batch with opData. The low 22 bytes are reserved as zero here.
+bytes32 constant BATCH_OPDATA_MODE = hex"01000000000078210001";
+
 // EIP-712
 bytes2 constant EIP712_PREFIX = 0x1901;
 bytes32 constant DOMAIN_TYPEHASH =

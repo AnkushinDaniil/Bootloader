@@ -78,7 +78,7 @@ contract ValidationPersistenceTest is ValidationSetup, DelegationSetup {
     }
 
     function testPairedUpdatePersistsOnApplicationRevert() public {
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, ""));
         bytes memory fail = abi.encodeCall(marker.fail, ());
         PackedUserOperation memory op = _update(pair, _app(fail), OTHER_KEY);
@@ -90,7 +90,7 @@ contract ValidationPersistenceTest is ValidationSetup, DelegationSetup {
     }
 
     function testRevertingInitializerUnwindsSignerReplacement() public {
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 beforeUpdate = account.authorityHash();
         bytes memory init = _activate(_ecdsa(owner)); // Cannot activate twice.
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, init));
@@ -172,15 +172,31 @@ contract ValidationPersistenceTest is ValidationSetup, DelegationSetup {
 }
 
 contract ValidationIsolationTest is ValidationSetup {
+    function testEntryPointOnlyAcceptsTheBasicBatchAsApplicationCalldata() public {
+        bytes[] memory changes = _updates(_code(nextImplementation, ""));
+        bytes memory signatures = _sig(OWNER_KEY, _updateHash(account, changes, DEADLINE));
+        bytes memory data = _signedData(changes, DEADLINE, signatures);
+        PackedUserOperation memory op = _op(proxy, "", abi.encodeCall(IERC7821.execute, (OPDATA, data)));
+        op.signature = _sig(OWNER_KEY, _executionHash(op, account.authorityHash()));
+        _aa23(0, abi.encodeWithSelector(BatchExecution.InvalidApplication.selector));
+        _handle(op);
+        _unchanged();
+        // The same approval is still available to the native relay.
+        account.execute(OPDATA, data);
+        assertEq(_target(), nextImplementation);
+        assertEq(account.updateNonce(), 2);
+    }
+
     function testSignedRelayAndValidationApprovalsAreNotInterchangeable() public {
-        bytes memory change = _upgrade();
+        bytes[] memory change = _updates(_code(nextImplementation, ""));
+        bytes memory execution = _single(1, change[0]);
         PackedUserOperation memory op = _op(proxy, "", "");
-        bytes32 validation = Transport4337(proxy).validationUpdateHash(ep.getUserOpHash(op), change);
+        bytes32 validation = Transport4337(proxy).validationUpdateHash(ep.getUserOpHash(op), execution);
         bytes memory validationSig = _sig(OWNER_KEY, validation);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(change, DEADLINE, validationSig);
-        bytes memory directSig = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
-        op.signature = abi.encodePacked(bytes4("BL01"), uint32(change.length), change, directSig);
+        account.execute(OPDATA, _signedData(change, DEADLINE, validationSig));
+        bytes memory directSig = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
+        op.signature = abi.encodePacked(bytes4("BL01"), uint32(execution.length), execution, directSig);
         vm.expectRevert(abi.encodeWithSelector(IEntryPoint.FailedOp.selector, 0, "AA24 signature error"));
         _handle(op);
         _unchanged();
@@ -202,14 +218,14 @@ contract ValidationIsolationTest is ValidationSetup {
         _unchanged();
     }
 
-    function relay(bytes calldata change, bytes calldata approval) external {
+    function relay(bytes[] calldata change, bytes calldata approval) external {
         require(msg.sender == proxy);
-        account.executeWithSignature(change, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(change, DEADLINE, approval));
     }
 
     function testPendingExecutionBlocksEvenASignedUpdateFromAnApplication() public {
-        bytes memory change = _upgrade();
-        bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(_code(nextImplementation, ""));
+        bytes memory approval = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         _expectPendingRevert(abi.encodeCall(this.relay, (change, approval)));
     }
 
@@ -251,7 +267,7 @@ contract ValidationIsolationTest is ValidationSetup {
         PackedUserOperation memory pending = _update(_upgrade(), _mark(), OWNER_KEY);
         // Sign the second operation against the genuine post-switch state, then rewind.
         uint256 beforeSwitch = vm.snapshotState();
-        _signed(_upgrade(), OWNER_KEY);
+        _signed(_updates(_code(nextImplementation, "")), OWNER_KEY);
         PackedUserOperation memory next = _op(proxy, "", "");
         next.nonce = 1;
         _authorize(next, _single(2, _code(implementation, "")), OWNER_KEY);
@@ -267,7 +283,7 @@ contract ValidationIsolationTest is ValidationSetup {
     }
 
     function testNextOperationUsesNewAuthorityAndLaterFailureRollsBackWholeBundle() public {
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         bytes32 old = account.authorityHash();
         bytes memory pair = _pair(2, _proven(owner, OWNER_KEY), _code(nextImplementation, ""));
         PackedUserOperation memory first = _update(pair, "", OTHER_KEY);

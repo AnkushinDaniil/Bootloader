@@ -24,27 +24,27 @@ contract DeploymentTest is AccountSetup {
 
     function testDeterministicDeploymentVectors() public view {
         // Independently computed with ethers for src/examples/vectors.json.
-        assertEq(address(issuer), 0x31A25E7c75E03bE64635c05f7C604B4D7539f06B);
-        assertEq(implementation, 0xD5656743A650b1449d8e22Ec7535cEf32CB01d32);
-        assertEq(address(adapter4337), 0x994421c806C9a67918Fa90DD82a6012ff42CB0EE);
-        assertEq(address(adapterFrames), 0xcB46B871beecf201056e034A10D2Ed77A916C311);
-        assertEq(module4337, 0x9242697c19dFAFa8035E491f23A534bc27e0834E);
+        assertEq(address(issuer), 0xA1DcE04c611C69365FA93d7eAC3acfe82A1328E8);
+        assertEq(implementation, 0x9AFD1B1e3897790cFd3c83C5E221bdA6957614E7);
+        assertEq(address(adapter4337), 0x25027934A51423aC638a591b46A03B40A9Ae7179);
+        assertEq(address(adapterFrames), 0xC2f66a78C0F12Fdda77ff7C36eFBBF0E473815a8);
+        assertEq(module4337, 0x27aBbf3447f0B74c111dA943C0995Cc252cA1a3A);
         assertEq(module7710, 0x5766Ca2C9993E739c8D6d54e586125E83B76A76e);
         assertEq(moduleFrames, 0x8E41a0e3A4038B5b03C57300b6c1BecfF2C57d67);
         assertEq(address(claims), 0x9c49331b1c3F7A71080dBcbBf054e1010C734A7f);
-        assertEq(address(core), 0x578b7E68A065a6dE4fEE19DFAb6593fF66CaeB6B);
+        assertEq(address(core), 0x2a98f8e01A3703E4b37df0882811c315FE4372ee);
         assertEq(address(ecdsaVerifier), 0x2d2ABc8a36110D6fF80C1574143A31350F831e73);
         assertEq(address(sphincsVerifier), 0xc926c2a8ca99dC037e3664e25018b3E6fe7c5A13);
-        assertEq(proxy, 0x0F76ca8e2c6B8Bdc9418ae5fb03fc5798b1c7B7E);
+        assertEq(proxy, 0x2d0bC8F59a68c08da3420CC3cD20ca4D19810071);
         Signer memory pq =
             Signer(sphincsVerifier, hex"111111111111111111111111111111111111111111111111111111111111111111111111");
-        assertEq(issuer.getAddress(_list(pq), 0), 0x199EDbf43Da7a5179471A6A9D25393136989af8C);
+        assertEq(issuer.getAddress(_list(pq), 0), 0xB070aF17B5102d142748D7ABbea190B557e7C33f);
         Signer[] memory hybrid = new Signer[](2);
         hybrid[0] = _ecdsa(owner);
         hybrid[1] = pq;
-        assertEq(issuer.getAddress(hybrid, 0), 0x4dd098639097d73cf697972D786aa9F7bCc5ea08);
+        assertEq(issuer.getAddress(hybrid, 0), 0x681C7fEe3dd36692D3ed888963cd635F0C488cf2);
         (hybrid[0], hybrid[1]) = (hybrid[1], hybrid[0]);
-        assertEq(issuer.getAddress(hybrid, 0), 0x2926ee35013a43E0a8d05571F35C3e12F186711D);
+        assertEq(issuer.getAddress(hybrid, 0), 0x892D5014F78e4f750d8cBF0542005481f5a7Be20);
     }
 
     function testSaltNonceDeploysDistinctAccountsAtUpdateNonceZero() public {
@@ -102,7 +102,7 @@ contract DeploymentTest is AccountSetup {
         bytes[] memory calls = _migration(target, setup);
         bytes[3] memory expected = [
             abi.encodeCall(Bootloader.initializeBootloader, _list(initial)),
-            abi.encodeCall(Bootloader.executeWithSignature, (address(adapter), calls, signature)),
+            abi.encodeCall(Bootloader.execute, (OPDATA, _bootData(address(adapter), calls, signature))),
             calls[0]
         ];
         vm.startStateDiffRecording();
@@ -205,7 +205,7 @@ contract DeploymentTest is AccountSetup {
         vm.expectRevert(Bootloader.Unauthorized.selector);
         core.migrate(implementation, initData);
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        core.executeWithSignature(address(this), _migration(implementation, initData), approval);
+        core.execute(OPDATA, _bootData(address(this), _migration(implementation, initData), approval));
         _empty();
     }
 
@@ -226,7 +226,7 @@ contract DeploymentTest is AccountSetup {
         bytes memory approval = _approval(address(this), target, setup);
         assertEq(issuer.createAccount(_list(initial), 0, _migration(target, setup), approval), proxy);
         bytes32 original = account.initialAuthority();
-        _signed(_single(1, _code(nextImplementation, "")), OWNER_KEY);
+        _signed(_updates(_code(nextImplementation, "")), OWNER_KEY);
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
         issuer.createAccount(_list(initial), 0, _migration(target, setup), approval);
         bytes memory aa = _approval(address(adapter4337), target, setup);
@@ -271,7 +271,7 @@ contract DeploymentTest is AccountSetup {
     function testInitCodeCannotBeUsedToResetWithFreshUserOpNonce() public {
         PackedUserOperation memory first = _firstOp();
         _receipt(first, true);
-        _signed(_single(1, _code(nextImplementation, "")), OWNER_KEY);
+        _signed(_updates(_code(nextImplementation, "")), OWNER_KEY);
         // v0.9 skips initCode for a deployed sender. Its current authority still has to sign.
         first.nonce = 1;
         bytes32 oldState = account.initialAuthority();

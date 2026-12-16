@@ -197,7 +197,7 @@ contract OrderedSignersTest is FrameSetup, DelegationSetup {
         calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         bytes memory sig = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, calls));
         vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 1));
-        Bootloader(proxy).executeWithSignature(address(this), calls, sig);
+        Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, sig));
         assertEq(account.updateNonce(), 0);
         assertEq(abi.encode(account.signers()), abi.encode(initial));
         assertEq(_target(), address(core));
@@ -205,7 +205,7 @@ contract OrderedSignersTest is FrameSetup, DelegationSetup {
         proofs[1] = raw;
         calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
         sig = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, calls));
-        Bootloader(proxy).executeWithSignature(address(this), calls, sig);
+        Bootloader(proxy).execute(OPDATA, _bootData(address(this), calls, sig));
         assertEq(account.updateNonce(), 2);
         assertEq(_target(), implementation);
         assertEq(abi.encode(account.signers()), abi.encode(next));

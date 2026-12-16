@@ -1,7 +1,7 @@
 // Run from the repository root after forge build. No RPC or private material is needed.
 const { readFileSync } = require("node:fs");
 const {
-  AbiCoder, Interface, Wallet, ZeroHash, concat, dataSlice, encodeRlp, getCreateAddress,
+  AbiCoder, Interface, TypedDataEncoder, Wallet, ZeroHash, concat, dataSlice, encodeRlp, getCreateAddress,
   getCreate2Address, hexlify, keccak256, toBeArray, toBeHex, zeroPadValue
 } = require("ethers");
 const abi = AbiCoder.defaultAbiCoder();
@@ -46,6 +46,25 @@ function predict(list, nonce = 0) {
 const proxy = predict(initial);
 const signerHash = keccak256(abi.encode([signers], [initial]));
 const state = keccak256(abi.encode(["address", "uint256", signers], [modular, 1, initial]));
+// Independent ERC-7821 relay vector after installation. Retain the signer and authorize two calls.
+const updateDigest = TypedDataEncoder.hash(
+  { name: "Bootloader", version: "1", chainId: 31337, verifyingContract: proxy },
+  {
+    SignedUpdate: [
+      { name: "state", type: "bytes32" }, { name: "route", type: "address" },
+      { name: "updates", type: "bytes[]" }, { name: "calls", type: "Call[]" },
+      { name: "deadline", type: "uint256" }
+    ],
+    Call: [
+      { name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "data", type: "bytes" }
+    ]
+  },
+  {
+    state, route: owner, updates: [boot.encodeFunctionData("setSigners", [initial, ["0x"]])],
+    calls: [{ target: owner, value: 1, data: "0x" }, { target: owner, value: 2, data: "0x1234" }],
+    deadline: 2n ** 48n - 1n
+  }
+);
 const verify = new Interface(artifact("TransportFrames").abi).encodeFunctionData("verifyFrame", [state]);
 const read = new Interface(artifact("AccountModular").abi).encodeFunctionData("signerHash");
 const n = value => hexlify(toBeArray(value));
@@ -58,7 +77,7 @@ const frames = [
 const tx = encodeRlp([n(31337), [], n(1), proxy, frames, [n(2n * 10n ** 18n), n(10n ** 9n)], []]);
 console.log(JSON.stringify({
   deployer, salt, factory, bootloader, ecdsa, sphincs, primitive, initial, signerHash, proxy,
-  entryPoint, senderCreator, modular,
+  entryPoint, senderCreator, modular, updateDigest,
   transport4337: contract("Transport4337"), transport7710: contract("Transport7710"),
   transport1271: contract("Transport1271"), delegationManager,
   transportFrames: contract("TransportFrames", [frameClaims]), frameHelper, sphincsProof, frameClaims,

@@ -8,7 +8,7 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {IAccountSigner} from "./IAccountSigner.sol";
-import {ACTIVATION_SLOT, SIGNED_UPDATE_TYPEHASH} from "./ExampleConstants.sol";
+import {ACTIVATION_SLOT} from "./ExampleConstants.sol";
 import {AccountAuth} from "../auth/AccountAuth.sol";
 import {Signer} from "../auth/Signer.sol";
 
@@ -63,9 +63,14 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
         _;
     }
 
+    /// @dev The portable selector shares the same validation as updateSigners.
+    function setSigners(Signer[] calldata next, bytes[] calldata proofs) external {
+        updateSigners(next, proofs);
+    }
+
     /// @dev One raw proof per position. Retained pairs require an empty entry.
-    function updateSigners(Signer[] calldata next, bytes[] calldata proofs) external onlySelf {
-        require(keccak256(msg.data) == keccak256(abi.encodeCall(this.updateSigners, (next, proofs))), InvalidUpdates());
+    function updateSigners(Signer[] calldata next, bytes[] calldata proofs) public onlySelf {
+        require(keccak256(msg.data[4:]) == keccak256(abi.encode(next, proofs)), InvalidUpdates());
         _replace(next, proofs);
     }
 
@@ -79,7 +84,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     }
 
     function _upgrade(address next, bytes memory initData, bytes calldata raw) private {
-        // The external dispatcher or executeUpdates has already checked the selector.
+        // The external dispatcher or _runUpdates has already checked the selector.
         require(keccak256(raw[4:]) == keccak256(abi.encode(next, initData)), InvalidUpdates());
         // An account advertising the signer profile must carry the complete ordered list.
         // Other targets define their own authority through an explicit, signed initializer.
@@ -101,42 +106,36 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
 
     /// @dev Installed implementations may add narrowly scoped, standalone updates.
     function _standaloneUpdate(bytes4 selector) internal pure virtual returns (bool) {
-        return selector == this.updateSigners.selector || selector == this.updateImplementation.selector;
+        return _rotation(selector) || _migration(selector);
+    }
+
+    function _rotation(bytes4 selector) private pure returns (bool) {
+        return selector == this.setSigners.selector || selector == this.updateSigners.selector;
+    }
+
+    function _migration(bytes4 selector) private pure returns (bool) {
+        return selector == this.migrate.selector || selector == this.updateImplementation.selector;
     }
 
     /// @notice One update, or signer replacement and then an implementation change.
     function executeUpdates(uint256 nonce, bytes[] calldata calls) external onlySelf {
         require(nonce == updateNonce(), BadNonce());
-        require(calls.length == 1 || calls.length == 2, InvalidUpdates());
         require(keccak256(msg.data) == keccak256(abi.encodeCall(this.executeUpdates, (nonce, calls))), InvalidUpdates());
+        _runUpdates(calls, true);
+    }
+
+    /// @dev Each accepted list advances updateNonce. A change of code must end the signed execution.
+    function _runUpdates(bytes[] calldata calls, bool allowMigration) internal {
+        require(calls.length == 1 || calls.length == 2, InvalidUpdates());
         bytes4 first = bytes4(calls[0]);
         if (calls.length == 1) {
-            require(_standaloneUpdate(first), InvalidUpdates());
+            require(_standaloneUpdate(first) && (allowMigration || !_migration(first)), InvalidUpdates());
             Address.functionCall(address(this), calls[0]);
             return;
         }
-        require(
-            first == this.updateSigners.selector && bytes4(calls[1]) == this.updateImplementation.selector,
-            InvalidUpdates()
-        );
+        require(allowMigration && _rotation(first) && _migration(bytes4(calls[1])), InvalidUpdates());
         Address.functionCall(address(this), calls[0]);
         (address next, bytes memory initData) = abi.decode(calls[1][4:], (address, bytes));
         _upgrade(next, initData, calls[1]);
-    }
-
-    function _apply(bytes calldata execution) internal {
-        require(bytes4(execution) == this.executeUpdates.selector, InvalidUpdates());
-        Address.functionCall(address(this), execution);
-    }
-
-    function signedUpdateHash(bytes calldata execution, uint256 deadline) public view returns (bytes32) {
-        return _typed(keccak256(abi.encode(SIGNED_UPDATE_TYPEHASH, authorityHash(), keccak256(execution), deadline)));
-    }
-
-    /// @notice Expiring, relayed updates on an existing account. No general-purpose signed calls.
-    function executeWithSignature(bytes calldata execution, uint256 deadline, bytes calldata signatures) external {
-        require(block.timestamp <= deadline, Expired());
-        require(_valid(signedUpdateHash(execution, deadline), signatures), InvalidSignature());
-        _apply(execution);
     }
 }

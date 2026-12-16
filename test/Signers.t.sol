@@ -49,11 +49,11 @@ contract SignerInstallationTest is AccountSetup {
         );
         assertNotEq(second, proxy);
         AccountModular customAccount = AccountModular(payable(second));
-        bytes memory change = _single(1, _code(nextImplementation, ""));
-        bytes memory approval = _pack(_customSignature(custom.key, customAccount.signedUpdateHash(change, DEADLINE)));
+        bytes[] memory change = _updates(_code(nextImplementation, ""));
+        bytes memory approval = _pack(_customSignature(custom.key, _updateHash(customAccount, change, DEADLINE)));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(change, DEADLINE, approval);
-        customAccount.executeWithSignature(change, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(change, DEADLINE, approval));
+        customAccount.execute(OPDATA, _signedData(change, DEADLINE, approval));
         assertEq(customAccount.updateNonce(), 2);
         assertEq(customAccount.signerHash(), keccak256(abi.encode(_list(custom))));
         assertEq(account.updateNonce(), 1);
@@ -96,21 +96,21 @@ contract SignerInstallationTest is AccountSetup {
         bytes[] memory proofs = new bytes[](1);
         bytes32 nextHash = keccak256(abi.encode(_list(next)));
         proofs[0] = _customSignature(next.key, account.keyProofHash(nextHash, 0));
-        bytes memory change = _single(1, abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs)));
-        bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs)));
+        bytes memory approval = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         for (uint256 i; i < 6; ++i) {
             _invalidResponse(address(next.verifier), i);
             vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 0));
-            account.executeWithSignature(change, DEADLINE, approval);
+            account.execute(OPDATA, _signedData(change, DEADLINE, approval));
             assertEq(account.authorityHash(), account.initialAuthority());
             vm.clearMockedCalls();
         }
-        account.executeWithSignature(change, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(change, DEADLINE, approval));
         assertEq(account.signerHash(), nextHash);
         assertEq(account.updateNonce(), 2);
         assertEq(issuer.getAddress(_list(_ecdsa(owner)), 0), proxy);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(change, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(change, DEADLINE, approval));
     }
 
     function testSetupRejectsEmptyKeyUndeployedVerifierAndInvalidCredentials() public {
@@ -158,16 +158,16 @@ contract SignerInstallationTest is AccountSetup {
         two[1] = _ecdsa(other);
         _rejectCount(two, abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 1));
         _rejectCount(new Signer[](0), abi.encodeWithSelector(SignerLib.NoSigners.selector));
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
     }
 
     function _rejectCount(Signer[] memory values, bytes memory reason) private {
-        bytes memory execution =
-            _single(1, abi.encodeCall(AccountUpdates.updateSigners, (values, new bytes[](values.length))));
-        bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(execution, DEADLINE));
+        bytes[] memory execution =
+            _updates(abi.encodeCall(AccountUpdates.updateSigners, (values, new bytes[](values.length))));
+        bytes memory sig = _sig(OWNER_KEY, _updateHash(account, execution, DEADLINE));
         vm.expectRevert(reason);
-        account.executeWithSignature(execution, DEADLINE, sig);
+        account.execute(OPDATA, _signedData(execution, DEADLINE, sig));
         assertEq(account.authorityHash(), account.initialAuthority());
     }
 

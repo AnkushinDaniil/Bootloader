@@ -3,12 +3,14 @@ pragma solidity ^0.8.28;
 
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {EXECUTE_TYPEHASH} from "./Constants.sol";
+import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
+import {BATCH_OPDATA_MODE, EXECUTE_TYPEHASH} from "./Constants.sol";
+import {Call, UpdateExecution} from "./IPortableAccount.sol";
 import {AccountAuth} from "./auth/AccountAuth.sol";
 import {Signer, SignerLib} from "./auth/Signer.sol";
 
 /// @notice A proxy can rotate its signer list here until it installs a destination account.
-contract Bootloader is AccountAuth {
+contract Bootloader is AccountAuth, IERC7821 {
     address private immutable FACTORY = msg.sender;
     error Unauthorized();
     error InvalidSignature();
@@ -31,36 +33,45 @@ contract Bootloader is AccountAuth {
         return _signers();
     }
 
-    /// @notice Approve setSigners, migrate, or both in that order, with the pre-call authority.
-    /// @param route The caller of the factory at creation, or the direct caller afterwards.
-    function executeWithSignature(address route, bytes[] calldata calls, bytes calldata signature) external {
+    function supportsExecutionMode(bytes32 mode) public pure returns (bool) {
+        return mode == BATCH_OPDATA_MODE;
+    }
+
+    /// @notice The current signers approve setSigners, migrate, or both in that order.
+    /// @dev The factory supplies its caller as route at creation. A later relay must be the signed route.
+    function execute(bytes32 mode, bytes calldata executionData) external payable {
+        require(supportsExecutionMode(mode) && msg.value == 0, InvalidCalls());
+        (Call[] calldata calls, UpdateExecution.OpData calldata op) = UpdateExecution.decode(executionData);
+        require(calls.length == 0, InvalidCalls());
         require(
-            (msg.sender == FACTORY || msg.sender == route) && ERC1967Utils.getImplementation() == SELF, Unauthorized()
+            (msg.sender == FACTORY || msg.sender == op.route) && ERC1967Utils.getImplementation() == SELF,
+            Unauthorized()
         );
         Signer[] memory current = _signers();
-        bytes32 digest =
-            _typed(keccak256(abi.encode(EXECUTE_TYPEHASH, _authorityHash(current), route, _hashCalls(calls))));
-        require(SignerLib.validate(current, digest, signature), InvalidSignature());
+        bytes32 digest = _typed(
+            keccak256(abi.encode(EXECUTE_TYPEHASH, _authorityHash(current), op.route, _hashUpdates(op.updates)))
+        );
+        require(SignerLib.validate(current, digest, op.authorization), InvalidSignature());
 
         // The last call may switch the proxy. Never dispatch another call under the new code.
-        for (uint256 i; i < calls.length; ++i) {
-            Address.functionCall(address(this), calls[i]);
+        for (uint256 i; i < op.updates.length; ++i) {
+            Address.functionCall(address(this), op.updates[i]);
         }
     }
 
-    /// @dev EIP-712 encodes bytes[] by hashing the ordered hashes of its elements.
-    function _hashCalls(bytes[] calldata calls) private pure returns (bytes32) {
-        if (calls.length == 1) {
-            bytes4 selector = bytes4(calls[0]);
+    /// @dev The original EIP-712 Execute.calls field contains only the ordered updates.
+    function _hashUpdates(bytes[] calldata updates) private pure returns (bytes32) {
+        if (updates.length == 1) {
+            bytes4 selector = bytes4(updates[0]);
             require(selector == this.setSigners.selector || selector == this.migrate.selector, InvalidCalls());
-            return keccak256(abi.encode(keccak256(calls[0])));
+            return keccak256(abi.encode(keccak256(updates[0])));
         }
         require(
-            calls.length == 2 && bytes4(calls[0]) == this.setSigners.selector
-                && bytes4(calls[1]) == this.migrate.selector,
+            updates.length == 2 && bytes4(updates[0]) == this.setSigners.selector
+                && bytes4(updates[1]) == this.migrate.selector,
             InvalidCalls()
         );
-        return keccak256(abi.encode(keccak256(calls[0]), keccak256(calls[1])));
+        return keccak256(abi.encode(keccak256(updates[0]), keccak256(updates[1])));
     }
 
     function setSigners(Signer[] calldata next, bytes[] calldata proofs) external onlySelf {

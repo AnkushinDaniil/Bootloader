@@ -12,17 +12,22 @@ check_unit() {
 }
 frames='[Ff]rame'
 aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthLib'
-batch='ERC7821|BatchExecution|BatchTransport'
+batch_logic='BatchExecution|BatchTransport|/draft-ERC7821\.sol'
+batch="ERC7821|$batch_logic"
 schemes='SlotDerivation\.sol|src/examples/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
 methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signer\('
 manager_methods='delegationNonce|delegationHash|supportsDelegationMode|disableDelegation|enableDelegation'
 delegation="redeemDelegations|$manager_methods"
 management='installTransport|removeTransport|setTransportExecutor|transportExecutor|activate|transportFor|executorFor'
-transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executeFromExecutor|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
+transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|executeFromExecutor|executionHash|$delegation|$management|isValidSignature|executeWithAction|executeWithSignature"
+batch_methods='^execute\(|supportsExecutionMode'
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
   if [[ "$unit" == Deploy ]]; then file=Deploy.s; fi
-  check_unit "$file" "$unit" "$frames|$aa|$batch|$schemes|src/examples/|ERC7710" "$methods|$transport_methods"
+  # Only the ERC-7821 ABI and update encoding belong in the canonical deployment.
+  forbidden="$methods|$transport_methods"
+  if [[ "$unit" != Bootloader ]]; then forbidden="$forbidden|$batch_methods"; fi
+  check_unit "$file" "$unit" "$frames|$aa|$batch_logic|$schemes|src/examples/|ERC7710" "$forbidden"
 done
 # Target-specific readiness and authority checks stay out of canonical deployment.
 for unit in Bootloader BootloaderFactory; do
@@ -33,7 +38,7 @@ done
 diff -u \
   <(jq -r '.metadata.sources | keys[] | select(startswith("src/"))' out/BootloaderFactory.sol/BootloaderFactory.json) \
   <(find src -type f \( -name '*.sol' -o -name '*.yul' \) ! -path 'src/examples/*' | LC_ALL=C sort)
-check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods"
+check_unit AccountUpdates AccountUpdates "$frames|$aa|$batch|$schemes" "$methods|$transport_methods|$batch_methods"
 check_unit AccountModular AccountModular "$frames|$aa|$schemes|src/examples/transports/|TransportConfigs" "$frames|$methods|$delegation|executeFromExecutor|entryPoint|validateUserOp|isValidSignature"
 # AccountModular is the only UUPS implementation shipped under src/examples.
 implementations=$(jq -r '
@@ -44,16 +49,26 @@ implementations=$(jq -r '
   if [[ -f "$source" ]]; then echo "$contract"; fi
 done)
 [[ "$implementations" == AccountModular ]] || { echo "Expected AccountModular only, found $implementations" >&2; exit 1; }
-# The portable reads and one-hop migration share an ABI on both sides of a switch.
+# Pin the portable actions and ERC-7821 entry points on both sides of a switch.
 common='{
   "checkSigners((address,bytes)[])":"76429de9",
   "migrate(address,bytes)":"c3fbb6fd",
+  "setSigners((address,bytes)[],bytes[])":"5c7ba10f",
   "signers()":"46f0975a",
   "updateNonce()":"0feca68a"
 }'
+portable=$(jq -cn --argjson common "$common" '$common + {
+  "execute(bytes32,bytes)":"e9ae5c53",
+  "supportsExecutionMode(bytes32)":"d03c7914"
+}')
+jq -e --argjson portable "$portable" '.methodIdentifiers == $portable' \
+  out/IPortableAccount.sol/IPortableAccount.json >/dev/null
 # Selectors do not include return types. Pin the portable read ABI on both sides of a switch.
 for unit in Bootloader AccountModular; do
   jq -e '
+    any(.abi[]; .name == "execute" and .stateMutability == "payable" and .outputs == []) and
+    any(.abi[]; .name == "supportsExecutionMode" and .stateMutability == "pure"
+      and [.outputs[].type] == ["bool"]) and
     any(.abi[]; .name == "signers" and .stateMutability == "view"
       and [.outputs[].type] == ["tuple[]"]
       and [.outputs[0].components[].type] == ["address", "bytes"]) and
@@ -63,37 +78,32 @@ for unit in Bootloader AccountModular; do
       and [.outputs[].type] == ["bytes32"])
   ' "out/$unit.sol/$unit.json" >/dev/null
 done
-jq -e --argjson common "$common" '
-  .methodIdentifiers == ($common + {
-    "initializeBootloader((address,bytes)[])":"f230edee",
-    "setSigners((address,bytes)[],bytes[])":"5c7ba10f",
-    "executeWithSignature(address,bytes[],bytes)":"8f1f4092"
+jq -e --argjson portable "$portable" '
+  .methodIdentifiers == ($portable + {
+    "initializeBootloader((address,bytes)[])":"f230edee"
   }) and all(.abi[]; .type != "fallback" and .type != "receive")
 ' out/Bootloader.sol/Bootloader.json >/dev/null
 updates=$(jq -cn --argjson common "$common" '$common + {
   "authorityHash()":"cc882ff2",
   "executeUpdates(uint256,bytes[])":"e5456318",
-  "executeWithSignature(bytes,uint256,bytes)":"cef7a081",
   "keyProofHash(bytes32,uint256)":"fb29964a",
   "proxiableUUID()":"52d1902d",
-  "signedUpdateHash(bytes,uint256)":"3b94fa22",
   "signerHash()":"1eab0ead",
   "supportsInterface(bytes4)":"01ffc9a7",
   "updateImplementation(address,bytes)":"b69cbd4c",
   "updateSigners((address,bytes)[],bytes[])":"b904b653"
 }')
 jq -e --argjson updates "$updates" '.methodIdentifiers == $updates' out/AccountUpdates.sol/AccountUpdates.json >/dev/null
-jq -e --argjson updates "$updates" '
-  .methodIdentifiers == ($updates + {
+jq -e --argjson updates "$updates" --argjson portable "$portable" '
+  .methodIdentifiers == ($updates + $portable + {
     "activate(bytes32,(address,bytes4[],address)[])":"5403e36c",
-    "execute(bytes32,bytes)":"e9ae5c53",
     "executorFor(address)":"76115692",
     "implementation()":"5c60da1b",
     "initialAuthority()":"bcb635fe",
     "installTransport((address,bytes4[],address))":"51235b34",
     "removeTransport(address)":"353876a9",
     "setTransportExecutor(address,address)":"bc949c4c",
-    "supportsExecutionMode(bytes32)":"d03c7914",
+    "signedUpdateHash(address,bytes[],(address,uint256,bytes)[],uint256)":"4722d590",
     "transport(address)":"fb5c74b6",
     "transportExecutor(address)":"96a9e9b5",
     "transportFor(bytes4)":"ae05e212"
@@ -129,7 +139,7 @@ while read -r method; do
     exit 1
   }
 done < <(jq -r '.abi[] | select(.type == "function") | .name' out/AccountModular.sol/AccountModular.json)
-check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch" "$frames|$methods"
+check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch_logic" "$frames|$methods|$batch_methods"
 for verifier in Secp256k1Verifier SphincsVerifier AllOfVerifier; do
   check_unit Verifiers "$verifier" "$frames" "$frames"
 done

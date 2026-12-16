@@ -54,9 +54,9 @@ abstract contract ModularSetup is FrameSetup {
 contract ModularRecoveryTest is ModularSetup {
     function testUninstallLastRouteAndRestoreWithCurrentSigner() public {
         _direct();
-        bytes memory install = _single(1, _install(_frames()));
-        bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(install, DEADLINE));
-        account.executeWithSignature(install, DEADLINE, sig);
+        bytes[] memory install = _updates(_install(_frames()));
+        bytes memory sig = _sig(OWNER_KEY, _updateHash(account, install, DEADLINE));
+        account.execute(OPDATA, _signedData(install, DEADLINE, sig));
         _sender(_remove(moduleFrames));
         _assertState(3);
         Request memory request = _request("", _mark(), OWNER_KEY);
@@ -65,7 +65,7 @@ contract ModularRecoveryTest is ModularSetup {
         vm.expectRevert(abi.encodeWithSelector(VerificationFailed.selector, cause));
         this.processFrame(request);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(install, DEADLINE, sig);
+        account.execute(OPDATA, _signedData(install, DEADLINE, sig));
         _manage(_install(_frames()));
         _sender(_mark());
         _assertState(4);
@@ -87,10 +87,10 @@ contract ModularPermissionsTest is ModularSetup {
 
     function _reject(bytes memory call, bytes memory reason) private {
         bytes32 state = account.authorityHash();
-        bytes memory change = _single(account.updateNonce(), call);
-        bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(call);
+        bytes memory sig = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         vm.expectRevert(reason);
-        account.executeWithSignature(change, DEADLINE, sig);
+        account.execute(OPDATA, _signedData(change, DEADLINE, sig));
         assertEq(account.authorityHash(), state);
     }
 
@@ -177,23 +177,23 @@ contract ModularPermissionsTest is ModularSetup {
 
     function testOwnerApprovalBindsModuleAddressSelectorsAndCaller() public {
         AccountModular.Transport memory config = _custom(other);
-        bytes memory change = _single(1, _install(config));
-        bytes memory approval = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(_install(config));
+        bytes memory approval = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         config.executor = owner;
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(_single(1, _install(config)), DEADLINE, approval);
+        account.execute(OPDATA, _signedData(_updates(_install(config)), DEADLINE, approval));
         config.executor = other;
         config.selectors[0] = 0x01234567;
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(_single(1, _install(config)), DEADLINE, approval);
+        account.execute(OPDATA, _signedData(_updates(_install(config)), DEADLINE, approval));
         config.selectors[0] = CustomTransport.context.selector;
         config.module = moduleFrames;
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(_single(1, _install(config)), DEADLINE, approval);
+        account.execute(OPDATA, _signedData(_updates(_install(config)), DEADLINE, approval));
         config.module = other;
         _reject(_install(config), abi.encodeWithSelector(AccountModular.InvalidTransport.selector));
         _assertState(1);
-        account.executeWithSignature(change, DEADLINE, approval);
+        account.execute(OPDATA, _signedData(change, DEADLINE, approval));
         _assertState(2);
     }
 
@@ -264,12 +264,12 @@ contract ModularPermissionsTest is ModularSetup {
     }
 
     function testInstallRequiresCurrentSignerAfterRotation() public {
-        bytes memory change = _single(1, _install(_aa()));
-        bytes memory stale = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        bytes[] memory change = _updates(_install(_aa()));
+        bytes memory stale = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
         _manage(_proven(other, OTHER_KEY));
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
-        account.executeWithSignature(change, DEADLINE, stale);
-        _signed(_single(2, _install(_aa())), OTHER_KEY);
+        account.execute(OPDATA, _signedData(change, DEADLINE, stale));
+        _signed(_updates(_install(_aa())), OTHER_KEY);
         assertEq(account.updateNonce(), 3);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(_target(), implementation);
@@ -518,10 +518,10 @@ contract ModularIntegrationTest is ModularSetup, DelegationSetup {
         }
         _direct();
         for (uint256 i; i < modules.length; ++i) {
-            bytes memory change = _single(1, _code(modules[i], ""));
-            bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+            bytes[] memory change = _updates(_code(modules[i], ""));
+            bytes memory signature = _sig(OWNER_KEY, _updateHash(account, change, DEADLINE));
             vm.expectRevert();
-            account.executeWithSignature(change, DEADLINE, signature);
+            account.execute(OPDATA, _signedData(change, DEADLINE, signature));
             _assertState(1);
         }
     }

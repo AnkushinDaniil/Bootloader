@@ -61,16 +61,16 @@ contract BootloaderExecutionTest is AccountSetup {
         vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
         issuer.createAccount(_list(_ecdsa(owner)), 0, calls, signature);
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        boot.executeWithSignature(relay, calls, signature);
+        boot.execute(OPDATA, _bootData(relay, calls, signature));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), calls, signature);
+        boot.execute(OPDATA, _bootData(address(this), calls, signature));
         vm.prank(relay);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(relay, calls, oldKey);
+        boot.execute(OPDATA, _bootData(relay, calls, oldKey));
         _onBootloader(other, 1);
 
         vm.prank(relay);
-        boot.executeWithSignature(relay, calls, signature);
+        boot.execute(OPDATA, _bootData(relay, calls, signature));
         assertEq(_target(), implementation);
         bytes32 state = keccak256(abi.encode(implementation, uint256(2), _list(next)));
         assertEq(account.initialAuthority(), state);
@@ -102,18 +102,18 @@ contract BootloaderExecutionTest is AccountSetup {
         bytes memory stale = _approve(OWNER_KEY, 0, migration);
         issuer.createAccount(_list(_ecdsa(owner)), 0, first, spent);
         bytes[] memory restore = _only(_rotate(other, 1, OWNER_KEY));
-        boot.executeWithSignature(address(this), restore, _approve(OTHER_KEY, 1, restore));
+        boot.execute(OPDATA, _bootData(address(this), restore, _approve(OTHER_KEY, 1, restore)));
         _onBootloader(owner, 2);
 
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), first, spent);
+        boot.execute(OPDATA, _bootData(address(this), first, spent));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), migration, stale);
+        boot.execute(OPDATA, _bootData(address(this), migration, stale));
         bytes memory fresh = _approve(OWNER_KEY, 2, first);
         vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 0));
-        boot.executeWithSignature(address(this), first, fresh);
+        boot.execute(OPDATA, _bootData(address(this), first, fresh));
         _onBootloader(owner, 2);
-        boot.executeWithSignature(address(this), migration, _approve(OWNER_KEY, 2, migration));
+        boot.execute(OPDATA, _bootData(address(this), migration, _approve(OWNER_KEY, 2, migration)));
         assertEq(account.updateNonce(), 3);
     }
 
@@ -124,20 +124,20 @@ contract BootloaderExecutionTest is AccountSetup {
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, _activate(_ecdsa(owner))));
         bytes memory approval = _approve(OTHER_KEY, 1, calls);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), _only(calls[0]), approval);
+        boot.execute(OPDATA, _bootData(address(this), _only(calls[0]), approval));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), _only(calls[1]), approval);
+        boot.execute(OPDATA, _bootData(address(this), _only(calls[1]), approval));
         bytes memory correct = calls[1];
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, _activate(_ecdsa(other))));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        boot.executeWithSignature(address(this), calls, approval);
+        boot.execute(OPDATA, _bootData(address(this), calls, approval));
 
         bytes memory wrongSetup = _approve(OTHER_KEY, 1, calls);
         vm.expectRevert(AccountUpdates.InvalidSetup.selector);
-        boot.executeWithSignature(address(this), calls, wrongSetup);
+        boot.execute(OPDATA, _bootData(address(this), calls, wrongSetup));
         _onBootloader(other, 1);
         calls[1] = correct;
-        boot.executeWithSignature(address(this), calls, approval);
+        boot.execute(OPDATA, _bootData(address(this), calls, approval));
         assertEq(account.updateNonce(), 3);
         assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
     }
@@ -166,7 +166,7 @@ contract BootloaderExecutionTest is AccountSetup {
         bytes memory migration = abi.encodeCall(Bootloader.migrate, (implementation, _activate(_ecdsa(other))));
         _reject(new bytes[](0));
         _reject(_only(abi.encodeCall(Bootloader.initializeBootloader, _list(_ecdsa(other)))));
-        _reject(_only(abi.encodeCall(Bootloader.executeWithSignature, (address(this), _only(rotation), ""))));
+        _reject(_only(abi.encodeCall(Bootloader.execute, (OPDATA, _bootData(address(this), _only(rotation), "")))));
         _reject(_only(_mark()));
         bytes[] memory calls = new bytes[](2);
         calls[0] = migration;
@@ -189,6 +189,6 @@ contract BootloaderExecutionTest is AccountSetup {
     function _reject(bytes[] memory calls) private {
         bytes memory signature = _approve(OTHER_KEY, 1, calls);
         vm.expectRevert(Bootloader.InvalidCalls.selector);
-        boot.executeWithSignature(address(this), calls, signature);
+        boot.execute(OPDATA, _bootData(address(this), calls, signature));
     }
 }

@@ -192,12 +192,12 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0x832ae46b73a6604fc74e83e32cc70877c99548dfb15c3272905edc81b8d73e73);
+        assertEq(_frameHash(req), 0x3de34b8738fd3802664d7f405e4d32b5b92834019f0fafb791f07569a9cf57db);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {
         _direct(_frames());
-        _signed(_single(1, _proven(other, OTHER_KEY)), OWNER_KEY);
+        _signed(_updates(_proven(other, OTHER_KEY)), OWNER_KEY);
         bytes memory action = abi.encodeCall(AccountUpdates.signerHash, ());
         // Both requests commit to the new authority and the same fresh protocol nonce.
         Request memory former = _request("", action, OWNER_KEY);
@@ -219,7 +219,7 @@ contract FrameRoutesTest is FrameSetup {
         proofs[0] = abi.encodePacked(
             bytes1(0xa5), keccak256(next.key), account.keyProofHash(keccak256(abi.encode(_list(next))), 0)
         );
-        _signed(_single(1, abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs))), OWNER_KEY);
+        _signed(_updates(abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs))), OWNER_KEY);
         Request memory r = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -241,7 +241,7 @@ contract FrameRoutesTest is FrameSetup {
             bytes1(0xa5), keccak256(next[1].key), account.keyProofHash(keccak256(abi.encode(next)), 1)
         );
         bytes memory call = abi.encodeCall(AccountUpdates.updateSigners, (next, proofs));
-        _signed(_single(1, call), OWNER_KEY);
+        _signed(_updates(call), OWNER_KEY);
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         vm.expectRevert(
             abi.encodeWithSelector(

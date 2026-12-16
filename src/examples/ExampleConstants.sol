@@ -14,7 +14,10 @@ bytes32 constant PENDING_CALLER_SLOT = 0x92a5b44c7eb9598846770fa56674240eeac7bac
 bytes32 constant PENDING_EXECUTION_SLOT = 0xbcae6251cf50b079dfe1a8c4df23ecb577f447e68b3eb75194d42fe4f8c95502;
 
 // Account updates
-bytes32 constant SIGNED_UPDATE_TYPEHASH = keccak256("SignedUpdate(bytes32 state,bytes execution,uint256 deadline)");
+bytes32 constant CALL_TYPEHASH = keccak256("Call(address target,uint256 value,bytes data)");
+bytes32 constant SIGNED_UPDATE_TYPEHASH = keccak256(
+    "SignedUpdate(bytes32 state,address route,bytes[] updates,Call[] calls,uint256 deadline)Call(address target,uint256 value,bytes data)"
+);
 
 // ERC-1271 and ERC-7913
 bytes32 constant ACCOUNT_SIGNATURE_TYPEHASH = keccak256("AccountSignature(bytes32 state,address caller,bytes32 hash)");
