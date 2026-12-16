@@ -14,7 +14,7 @@ frames='[Ff]rame'
 aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthLib'
 batch='ERC7821|BatchExecution|BatchTransport'
 schemes='SlotDerivation\.sol|src/examples/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
-methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signers\('
+methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signer\('
 delegation='redeemDelegations|delegationNonce|delegationHash|supportsDelegationMode'
 management='installTransport|removeTransport|activate|transportFor|executorFor'
 transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executeFromExecutor|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
@@ -43,21 +43,63 @@ implementations=$(jq -r '
   if [[ -f "$source" ]]; then echo "$contract"; fi
 done)
 [[ "$implementations" == AccountModular ]] || { echo "Expected AccountModular only, found $implementations" >&2; exit 1; }
-jq -e '
-  .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
-  .methodIdentifiers["supportsExecutionMode(bytes32)"] == "d03c7914" and
-  .methodIdentifiers["proxiableUUID()"] == "52d1902d" and
-  .methodIdentifiers["supportsInterface(bytes4)"] == "01ffc9a7" and
-  .methodIdentifiers["signer()"] == "238ac933" and
-  .methodIdentifiers["signerHash()"] == "1eab0ead" and
-  .methodIdentifiers["installTransport((address,bytes4[],address))"] != null and
-  .methodIdentifiers["activate(bytes32,(address,bytes4[],address)[])"] != null and
-  .methodIdentifiers["removeTransport(address)"] != null
+# The portable reads and one-hop migration share an ABI on both sides of a switch.
+common='{
+  "checkSigners((address,bytes)[])":"76429de9",
+  "migrate(address,bytes)":"c3fbb6fd",
+  "signers()":"46f0975a",
+  "updateNonce()":"0feca68a"
+}'
+# Selectors do not include return types. Pin the portable read ABI on both sides of a switch.
+for unit in Bootloader AccountModular; do
+  jq -e '
+    any(.abi[]; .name == "signers" and .stateMutability == "view"
+      and [.outputs[].type] == ["tuple[]"]
+      and [.outputs[0].components[].type] == ["address", "bytes"]) and
+    any(.abi[]; .name == "updateNonce" and .stateMutability == "view"
+      and [.outputs[].type] == ["uint256"]) and
+    any(.abi[]; .name == "checkSigners" and .stateMutability == "view"
+      and [.outputs[].type] == ["bytes32"])
+  ' "out/$unit.sol/$unit.json" >/dev/null
+done
+jq -e --argjson common "$common" '
+  .methodIdentifiers == ($common + {
+    "initializeBootloader((address,bytes)[])":"f230edee",
+    "setSigners((address,bytes)[],bytes[])":"5c7ba10f",
+    "executeWithSignature(address,bytes[],bytes)":"8f1f4092"
+  }) and all(.abi[]; .type != "fallback" and .type != "receive")
+' out/Bootloader.sol/Bootloader.json >/dev/null
+updates=$(jq -cn --argjson common "$common" '$common + {
+  "authorityHash()":"cc882ff2",
+  "executeUpdates(uint256,bytes[])":"e5456318",
+  "executeWithSignature(bytes,uint256,bytes)":"cef7a081",
+  "keyProofHash(bytes32,uint256)":"fb29964a",
+  "proxiableUUID()":"52d1902d",
+  "signedUpdateHash(bytes,uint256)":"3b94fa22",
+  "signerHash()":"1eab0ead",
+  "supportsInterface(bytes4)":"01ffc9a7",
+  "updateImplementation(address,bytes)":"b69cbd4c",
+  "updateSigners((address,bytes)[],bytes[])":"b904b653"
+}')
+jq -e --argjson updates "$updates" '.methodIdentifiers == $updates' out/AccountUpdates.sol/AccountUpdates.json >/dev/null
+jq -e --argjson updates "$updates" '
+  .methodIdentifiers == ($updates + {
+    "activate(bytes32,(address,bytes4[],address)[])":"5403e36c",
+    "execute(bytes32,bytes)":"e9ae5c53",
+    "executorFor(address)":"76115692",
+    "implementation()":"5c60da1b",
+    "initialAuthority()":"bcb635fe",
+    "installTransport((address,bytes4[],address))":"51235b34",
+    "removeTransport(address)":"353876a9",
+    "supportsExecutionMode(bytes32)":"d03c7914",
+    "transport(address)":"fb5c74b6",
+    "transportFor(bytes4)":"ae05e212"
+  })
 ' out/AccountModular.sol/AccountModular.json >/dev/null
 
 # Only transports with external executors expose execute. Frames authorizes native account self-calls.
-module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/KeyConfig|auth/AccountAuth)"
-module_methods="$management|proxiableUUID|migrate|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signer\(|authorityHash"
+module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/(KeyConfig|AccountAuth))"
+module_methods="$management|proxiableUUID|migrate|setSigner|checkSigners|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signers?\(|authorityHash"
 check_unit Transport1271 Transport1271 "$module_sources|$frames|$aa|$batch|Transport4337|Transport7710|DelegationManager" "$module_methods|$frames|$delegation|^execute"
 check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710|Transport1271|EstimateVerifier" "$module_methods|$frames|$delegation"
 check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager" "$module_methods|$frames|$delegation|validateUserOp|entryPoint|isValidSignature"
@@ -89,29 +131,32 @@ while read -r method; do
   }
 done < <(jq -r '.abi[] | select(.type == "function") | .name' out/AccountModular.sol/AccountModular.json)
 check_unit FactoryAdapters Factory4337 "$frames|$schemes|$batch" "$frames|$methods"
-for verifier in Secp256k1Verifier SphincsVerifier; do
+for verifier in Secp256k1Verifier SphincsVerifier AllOfVerifier; do
   check_unit Verifiers "$verifier" "$frames" "$frames"
 done
 check_unit FrameClaims FrameClaims "$module_sources|$aa|$batch|/FrameCode\.sol" '^$'
-jq -e '
-  (.methodIdentifiers == {
-     "initialize((address,bytes))":"15ee6895",
-     "executeWithSignature(address,bytes[],bytes)":"8f1f4092",
-     "setSigner((address,bytes),bytes)":"cb0d5ee8",
-     "migrate(address,bytes)":"c3fbb6fd",
-     "signer()":"238ac933",
-     "updateNonce()":"0feca68a"
-  }) and (all(.abi[]; .type != "fallback" and .type != "receive"))
-' out/Bootloader.sol/Bootloader.json >/dev/null
-jq -e '.methodIdentifiers == {
+create='{
+  "createAccount((address,bytes)[],bytes[],bytes)":"4a052728"
+}'
+jq -e --argjson create "$create" '
+  .methodIdentifiers == ($create + {
     "bootloader()":"f796dee6",
-    "createAccount((address,bytes),bytes[],bytes)":"51ed7080",
-    "getAddress((address,bytes))":"c81697b5"
-}' out/BootloaderFactory.sol/BootloaderFactory.json >/dev/null
-jq -e '
-  .methodIdentifiers["updateSigners((address,bytes)[])"] == "fa5726a1" and
-  .methodIdentifiers["updateImplementation(address,bytes)"] == "b69cbd4c"
-' out/AccountUpdates.sol/AccountUpdates.json >/dev/null
+    "getAddress((address,bytes)[])":"f87e4822",
+    "create((address,bytes)[])":"0522aed1"
+  }) and all(.abi[]; .type != "fallback" and .type != "receive")
+' out/BootloaderFactory.sol/BootloaderFactory.json >/dev/null
+for adapter in FactoryAdapters.sol/Factory4337 FactoryFrames.sol/FactoryFrames; do
+  jq -e --argjson create "$create" '
+    .methodIdentifiers == ($create + {"factory()":"c45a0155"})
+  ' "out/$adapter.json" >/dev/null
+done
+jq -e '.methodIdentifiers == {
+    "entryPoint()":"b0d691fe",
+    "execute(bytes32,bytes)":"e9ae5c53",
+    "executionHash(bytes32)":"38ef00df",
+    "validateUserOp((address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes),bytes32,uint256)":"19822f7c",
+    "validationUpdateHash(bytes32,bytes)":"6a6775c3"
+}' out/Transport4337.sol/Transport4337.json >/dev/null
 jq -e '.methodIdentifiers == {
     "execute(bytes32,bytes)": "e9ae5c53",
     "executeFromExecutor(bytes32,bytes)": "d691c964"

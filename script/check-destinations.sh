@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Rebuild the pinned Lean account and extract MetaMask's published CREATE2 inputs.
+# Extract MetaMask's published CREATE2 inputs.
 # METAMASK_SOURCE can point to a local clone for an offline check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-forge build --offline --out "$work/out" --cache-path "$work/cache" lib/lean-account/src/LeanAccount.sol >/dev/null
-jq '{bytecode: {object: .bytecode.object}}' "$work/out/LeanAccount.sol/LeanAccount.json" > "$work/LeanAccount.json"
-
 commit=bfbdf9795a976833ed2fa000baf42fbb83958b03
 fetch() {
   local source="broadcast/$1.s.sol/1/$2.json"
@@ -28,8 +25,6 @@ jq -es '
   | if length == 3 then from_entries else error("expected three CREATE2 deployments") end
 ' "$work/manager.json" "$work/enforcers.json" > "$work/MetaMask.json"
 
-for fixture in LeanAccount MetaMask; do
-  if [[ "${1:-}" == --write ]]; then cp "$work/$fixture.json" "test/fixtures/$fixture.json"; fi
-  cmp "$work/$fixture.json" "test/fixtures/$fixture.json"
-done
-echo "Verified pinned Lean creation code and MetaMask v1.3.0 deployment inputs."
+if [[ "${1:-}" == --write ]]; then cp "$work/MetaMask.json" test/fixtures/MetaMask.json; fi
+cmp "$work/MetaMask.json" test/fixtures/MetaMask.json
+echo "Verified MetaMask v1.3.0 deployment inputs."

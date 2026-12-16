@@ -91,9 +91,9 @@ contract Transport7710Test is AccountSetup {
 
     function testIndependentWalletPermissionAndReplay() public {
         assertEq(EP.code.length, 0);
-        assertEq(address(manager), 0x1b11759F18a2Ee0024C5CdAD12a1B324a8513F86);
+        assertEq(address(manager), 0x0F5b1D21C1cc7e23E7013E2BFEc54ceC8869D7D8);
         assertEq(module7710, 0xdBf1F2fA419b7d2ef7bF73e195b77f302fe32263);
-        assertEq(proxy, issuer.getAddress(_ecdsa(owner)));
+        assertEq(proxy, issuer.getAddress(_list(_ecdsa(owner))));
         assertEq(DelegationManager.redeemDelegations.selector, bytes4(0xcef6d209));
         assertEq(Transport7710.executeFromExecutor.selector, FROM_EXECUTOR);
         assertEq(account.executorFor(address(manager)), module7710);
@@ -111,7 +111,7 @@ contract Transport7710Test is AccountSetup {
         assertTrue(account.supportsExecutionMode(BASIC));
         assertFalse(account.supportsExecutionMode(bytes32(bytes1(0xff))));
         bytes memory execution = _action(abi.encodeCall(marker.mark, ()));
-        bytes32 state = keccak256(abi.encode(implementation, uint256(1), _ecdsa(owner)));
+        bytes32 state = keccak256(abi.encode(implementation, uint256(1), _list(_ecdsa(owner))));
         bytes32 typeHash = keccak256(
             "Delegation(address account,bytes32 state,address redeemer,uint256 nonce,bytes4 callback,bytes32 mode,bytes execution,uint256 deadline,uint256 gasLimit,bytes updates)"
         );
@@ -364,16 +364,16 @@ contract Transport7710Test is AccountSetup {
     function testSharedManagerSeparatesAccountsWithTheSameAuthorityAndNonce() public {
         Signer memory initial = _ecdsa(other);
         bytes memory init =
-            abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), _one(_delegation())));
+            abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(initial))), _one(_delegation())));
         bytes memory sig = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, init));
-        address second = issuer.createAccount(initial, _migration(implementation, init), sig);
+        address second = issuer.createAccount(_list(initial), _migration(implementation, init), sig);
         AccountModular wallet = AccountModular(payable(second));
 
         // Align authority hashes so the explicit account field is the only difference between permissions.
         Signer memory next = _ecdsa(owner);
         bytes[] memory proofs = new bytes[](1);
-        proofs[0] = _raw(OWNER_KEY, wallet.keyProofHash(keccak256(abi.encode(next)), 0));
-        bytes memory change = _single(1, bytes.concat(_keys(next), abi.encode(proofs)));
+        proofs[0] = _raw(OWNER_KEY, wallet.keyProofHash(keccak256(abi.encode(_list(next))), 0));
+        bytes memory change = _single(1, abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs)));
         wallet.executeWithSignature(change, DEADLINE, _sig(OTHER_KEY, wallet.signedUpdateHash(change, DEADLINE)));
         _signed(_single(1, _keys(next)), OWNER_KEY);
         assertEq(account.authorityHash(), wallet.authorityHash());
@@ -431,7 +431,7 @@ contract Transport7710Test is AccountSetup {
         vm.expectEmit(true, true, true, true, address(manager));
         emit DelegationManager.Redeemed(digest, proxy, address(this), address(marker), false);
         _redeem(r);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(account.updateNonce(), 2);
         assertEq(manager.delegationNonce(proxy), 1);
         vm.expectRevert(DelegationManager.InvalidSignature.selector);
@@ -442,8 +442,8 @@ contract Transport7710Test is AccountSetup {
         Sphincs.Key memory key = Sphincs.keygen(keccak256("delegation test"), 5);
         Signer memory custom = Signer(sphincsVerifier, abi.encodePacked(key.pkSeed, key.pkRoot));
         bytes[] memory proofs = new bytes[](1);
-        proofs[0] = Sphincs.sign(key, account.keyProofHash(keccak256(abi.encode(custom)), 0), 0);
-        _signed(_single(1, bytes.concat(_keys(custom), abi.encode(proofs))), OWNER_KEY);
+        proofs[0] = Sphincs.sign(key, account.keyProofHash(keccak256(abi.encode(_list(custom))), 0), 0);
+        _signed(_single(1, abi.encodeCall(AccountUpdates.updateSigners, (_list(custom), proofs))), OWNER_KEY);
 
         bytes memory updates = _single(2, _proven(owner, OWNER_KEY));
         bytes memory execution = abi.encodePacked(other, uint256(1));
@@ -455,7 +455,7 @@ contract Transport7710Test is AccountSetup {
         uint256 before = other.balance;
         _redeem(Redemption(context, TRY, execution));
         assertEq(other.balance, before + 1);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
         assertEq(account.updateNonce(), 3);
         assertEq(manager.delegationNonce(proxy), 1);
     }
@@ -473,7 +473,7 @@ contract Transport7710Test is AccountSetup {
         emit DelegationManager.Redeemed(digest, proxy, address(this), address(marker), false);
         _redeem(r);
         assertEq(_target(), nextImplementation);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(account.updateNonce(), 4);
         assertEq(manager.delegationNonce(proxy), 1);
         _receipt(_update(_single(4, _code(implementation, "")), "", OTHER_KEY), true);
@@ -558,7 +558,7 @@ contract Transport7710Test is AccountSetup {
         _two(first, next);
         assertEq(marker.hits(), 1);
         assertEq(manager.delegationNonce(proxy), 2);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
     }
 
     function testBindsCallerChainDeadlineGasModeExecutionAndUpdates() public {

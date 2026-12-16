@@ -6,10 +6,18 @@ import {FrameModel} from "./helpers/FrameModel.sol";
 import {StandardOnly} from "./helpers/StandardOnly.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {FrameClaims} from "../src/examples/transports/frames/FrameClaims.sol";
+import {IFrameVerifier} from "../src/examples/transports/frames/IFrameVerifier.sol";
 import {FrameConstants as Frames} from "../src/examples/ExampleConstants.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
+
+/// @dev Distinct ERC-7913 credentials may resolve to the same protocol claim.
+contract AliasVerifier is StandardOnly, IFrameVerifier {
+    function frameClaim(bytes calldata key) external pure returns (address, bytes32) {
+        return (Frames.SECP256K1_VERIFIER, bytes32(uint256(uint160(bytes20(key)))));
+    }
+}
 
 contract CrossChainDeploymentTest is FrameSetup {
     // Each route gets an independent deployment from the same clean snapshot.
@@ -23,7 +31,7 @@ contract CrossChainDeploymentTest is FrameSetup {
         address predicted = proxy;
         address deployer = address(issuer);
         address boot = address(core);
-        bytes32 expectedSigner = keccak256(abi.encode(_ecdsa(owner)));
+        bytes32 expectedSigner = keccak256(abi.encode(_list(_ecdsa(owner))));
         assertEq(address(claims), address(0));
         _receipt(_firstOp(), true);
         assertEq(_target(), implementation);
@@ -184,7 +192,7 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         assertEq(req.nonce, 1);
-        assertEq(_frameHash(req), 0xfe09fb12b9cf451c0779382a0ab3f5cfa7c968dc54b8d4355e92f759841c0604);
+        assertEq(_frameHash(req), 0x48ecb1fe89c6248ef8b8df5aa70ba4afb392d028754790253cb1c0b3dbfeca60);
     }
 
     function testVerifyUsesOnlyTheCurrentProxySignerAfterRotation() public {
@@ -200,7 +208,7 @@ contract FrameRoutesTest is FrameSetup {
         this.processFrame(former);
         (bool ok, bytes memory result) = this.processFrame(current);
         assertTrue(ok);
-        assertEq(abi.decode(result, (bytes32)), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(abi.decode(result, (bytes32)), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(vm.getNonce(proxy), current.nonce + 1);
     }
 
@@ -208,9 +216,10 @@ contract FrameRoutesTest is FrameSetup {
         _direct(_aa(), _frames());
         Signer memory next = Signer(new StandardOnly(), hex"1234");
         bytes[] memory proofs = new bytes[](1);
-        proofs[0] =
-            abi.encodePacked(bytes1(0xa5), keccak256(next.key), account.keyProofHash(keccak256(abi.encode(next)), 0));
-        _signed(_single(1, bytes.concat(_keys(next), abi.encode(proofs))), OWNER_KEY);
+        proofs[0] = abi.encodePacked(
+            bytes1(0xa5), keccak256(next.key), account.keyProofHash(keccak256(abi.encode(_list(next))), 0)
+        );
+        _signed(_single(1, abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs))), OWNER_KEY);
         Request memory r = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -219,7 +228,30 @@ contract FrameRoutesTest is FrameSetup {
         );
         this.processFrame(r);
         assertEq(vm.getNonce(proxy), r.nonce);
-        assertEq(account.signerHash(), keccak256(abi.encode(next)));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(next))));
+    }
+
+    function testOneFrameClaimCannotCoverTwoDistinctSignerPairs() public {
+        _direct(_frames());
+        Signer[] memory next = new Signer[](2);
+        next[0] = _ecdsa(owner);
+        next[1] = Signer(new AliasVerifier(), abi.encodePacked(owner));
+        bytes[] memory proofs = new bytes[](2);
+        proofs[1] = abi.encodePacked(
+            bytes1(0xa5), keccak256(next[1].key), account.keyProofHash(keccak256(abi.encode(next)), 1)
+        );
+        bytes memory call = abi.encodeCall(AccountUpdates.updateSigners, (next, proofs));
+        _signed(_single(1, call), OWNER_KEY);
+        Request memory req = _request("", abi.encodeCall(AccountUpdates.signerHash, ()), OWNER_KEY);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                VerificationFailed.selector, abi.encodeWithSelector(FrameClaims.InvalidFrame.selector)
+            )
+        );
+        this.processFrame(req);
+        assertEq(vm.getNonce(proxy), req.nonce);
+        assertEq(abi.encode(account.signers()), abi.encode(next));
+        assertEq(account.updateNonce(), 2);
     }
 
     function testInvalidClaimUnwindsDefaultInstallation() public {

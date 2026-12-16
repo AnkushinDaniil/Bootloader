@@ -17,7 +17,7 @@ abstract contract FactoryAdapter {
         CALLER = caller;
     }
 
-    function createAccount(Signer calldata initial, bytes[] calldata calls, bytes calldata signature)
+    function createAccount(Signer[] calldata initial, bytes[] calldata calls, bytes calldata signature)
         external
         returns (address)
     {

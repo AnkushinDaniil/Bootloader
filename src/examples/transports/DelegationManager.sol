@@ -14,7 +14,7 @@ import {
     DELEGATION_TYPEHASH,
     DELEGATION_GAS_RESERVE
 } from "../ExampleConstants.sol";
-import {SignerLib} from "../../auth/Signer.sol";
+import {Signer, SignerLib} from "../../auth/Signer.sol";
 import {TypedData} from "../../auth/SignerAuth.sol";
 import {ITransportAccount} from "./ITransportAccount.sol";
 
@@ -67,7 +67,7 @@ contract DelegationManager is TypedData, ReentrancyGuardTransient {
         );
     }
 
-    /// @dev Context = account[20] || callback[4] || deadline[32] || gasLimit[32] || framed signature || updates.
+    /// @dev Context = account[20] || callback[4] || deadline[32] || gasLimit[32] || ordered framed signatures || updates.
     function redeemDelegations(bytes[] calldata contexts, bytes32[] calldata modes, bytes[] calldata executions)
         external
         nonReentrant
@@ -87,15 +87,22 @@ contract DelegationManager is TypedData, ReentrancyGuardTransient {
         bytes4 callback = bytes4(context[20:24]);
         uint256 deadline = uint256(bytes32(context[24:56]));
         uint256 gasLimit = uint256(bytes32(context[56:88]));
-        uint256 end = DELEGATION_HEADER_SIZE + uint256(uint16(bytes2(context[88:DELEGATION_HEADER_SIZE])));
-        require(end <= context.length && supportsDelegationMode(callback, mode), InvalidRedemption());
+        require(supportsDelegationMode(callback, mode), InvalidRedemption());
         require(block.timestamp <= deadline, Expired());
-        bytes calldata updates = context[end:];
         ITransportAccount wallet = ITransportAccount(account);
+        Signer[] memory current = wallet.signers();
+        // The signed updates start after exactly N framed proofs. Keep the singleton wire format.
+        uint256 end = DELEGATION_HEADER_SIZE;
+        for (uint256 i; i < current.length; ++i) {
+            require(end + 2 <= context.length, InvalidRedemption());
+            end += 2 + uint256(uint16(bytes2(context[end:end + 2])));
+        }
+        require(end <= context.length, InvalidRedemption());
+        bytes calldata updates = context[end:];
         address module = _route(wallet, callback);
         address implementation = last ? address(0) : wallet.implementation();
         bytes32 digest = delegationHash(account, msg.sender, callback, mode, execution, deadline, gasLimit, updates);
-        require(SignerLib.verify(wallet.signer(), digest, context[DELEGATION_HEADER_SIZE:end]), InvalidSignature());
+        require(SignerLib.validate(current, digest, context[DELEGATION_HEADER_SIZE:end]), InvalidSignature());
         ++delegationNonce[account];
 
         bool batch = mode == ATOMIC_BATCH_MODE;

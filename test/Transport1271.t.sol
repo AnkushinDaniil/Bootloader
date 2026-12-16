@@ -64,7 +64,7 @@ contract Transport1271Test is AccountSetup {
     }
 
     function testOptInStaticCheckBindsCallerAccountChainAndAuthority() public {
-        assertEq(module1271, 0x1CFF1fc230c3fa5E94004891b0c26964D36daEAB);
+        assertEq(module1271, 0x3682DD728BDE19BCC8016a7b9C5087Cfb13FBFbB);
         _direct();
         assertEq(account.transportFor(MAGIC), address(0));
         vm.expectRevert(abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, MAGIC));

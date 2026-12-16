@@ -12,16 +12,11 @@ abstract contract TypedData {
     }
 }
 
-/// @dev The account reads its key store. A delegated transport reads the account's signer getter.
+/// @dev Native accounts read storage. Delegate-called transports use the account getter.
 abstract contract SignerAuth is TypedData {
-    function _signer() internal view virtual returns (Signer memory);
+    function _signers() internal view virtual returns (Signer[] memory);
 
-    /// @dev The wallet supplies exactly one length-prefixed ERC-7913 signature.
-    function _framed(bytes calldata signature) internal pure returns (bool) {
-        return signature.length >= 2 && uint16(bytes2(signature[:2])) == signature.length - 2;
-    }
-
-    function _valid(bytes32 digest, bytes calldata signature) internal view returns (bool) {
-        return _framed(signature) && SignerLib.verify(_signer(), digest, signature[2:]);
+    function _valid(bytes32 digest, bytes calldata signatures) internal view returns (bool) {
+        return SignerLib.validate(_signers(), digest, signatures);
     }
 }

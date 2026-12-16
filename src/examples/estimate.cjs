@@ -34,7 +34,9 @@ async function estimate(provider, operation, change = "0x", observation = {}) {
     const raw = await provider.send("eth_call", [{ to, data }, block]);
     return iface.decodeFunctionResult(method, raw)[0];
   };
-  const [verifier, key] = await read(op.sender, account, "signer");
+  const signers = await read(op.sender, account, "signers");
+  if (signers.length !== 1) throw Error("This estimator requires one ECDSA credential");
+  const [[verifier, key]] = signers;
   if (getAddress(verifier) !== ecdsa || dataLength(key) !== 20) throw Error("Unsupported credential");
   const userOpHash = await read(entryPoint, ep, "getUserOpHash", [op]);
   const digest = change === "0x"
