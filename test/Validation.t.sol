@@ -7,10 +7,12 @@ import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {TransportConfigs} from "../src/examples/TransportConfigs.sol";
 import {Transport4337} from "../src/examples/transports/Transport4337.sol";
 import {BatchExecution} from "../src/examples/BatchExecution.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Marker, AccountSetup} from "./helpers/AccountSetup.sol";
+import {DelegationSetup} from "./helpers/DelegationSetup.sol";
 
 abstract contract ValidationSetup is AccountSetup {
     function setUp() public override {
@@ -34,7 +36,7 @@ abstract contract ValidationSetup is AccountSetup {
     }
 }
 
-contract ValidationPersistenceTest is ValidationSetup {
+contract ValidationPersistenceTest is ValidationSetup, DelegationSetup {
     // Adapted from BunkerAccountEntryPointTest.test_executionRevertRetainsRotation_andBundleRevertRollsBack.
     function testImplementationChangeSurvivesRevertInNewCode() public {
         bytes memory fail = abi.encodeCall(marker.fail, ());
@@ -145,7 +147,8 @@ contract ValidationPersistenceTest is ValidationSetup {
     }
 
     function testDelegationAlsoRequiresEmptyCalldataWhenRemovingEntryPoint() public {
-        _switchWithoutEntryPoint(_delegation());
+        _deployManager();
+        _switchWithoutEntryPoint(TransportConfigs.erc7710(module7710));
     }
 
     function _switchWithoutEntryPoint(AccountModular.Transport memory remaining) private {

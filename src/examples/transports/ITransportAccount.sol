@@ -9,5 +9,6 @@ interface ITransportAccount is IAccountSigner {
     function authorityHash() external view returns (bytes32);
     function transportFor(bytes4 selector) external view returns (address);
     function executorFor(address caller) external view returns (address);
+    function transportExecutor(address module) external view returns (address);
     function executeUpdates(uint256 nonce, bytes[] calldata calls) external;
 }

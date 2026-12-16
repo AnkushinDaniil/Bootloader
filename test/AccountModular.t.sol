@@ -5,17 +5,18 @@ import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {DelegationManager} from "../src/examples/transports/DelegationManager.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {BatchExecution} from "../src/examples/BatchExecution.sol";
+import {TransportConfigs} from "../src/examples/TransportConfigs.sol";
 import {Transport} from "../src/examples/transports/Transport.sol";
 import {BatchTransport} from "../src/examples/transports/BatchTransport.sol";
 import {Transport4337} from "../src/examples/transports/Transport4337.sol";
 import {Transport7710} from "../src/examples/transports/Transport7710.sol";
 import {TransportFrames} from "../src/examples/transports/frames/TransportFrames.sol";
+import {DelegationSetup, IMetaMask} from "./helpers/DelegationSetup.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
 /// @dev An independent transport. The installing owner explicitly authorizes a second caller for batches.
@@ -158,6 +159,11 @@ contract ModularPermissionsTest is ModularSetup {
         config.executor = other;
         _manage(_install(config));
         assertEq(abi.encode(account.transport(config.module)), abi.encode(config));
+        _reject(
+            abi.encodeCall(AccountModular.setTransportExecutor, (config.module, address(0))),
+            abi.encodeWithSelector(AccountModular.InvalidTransport.selector)
+        );
+        assertEq(account.executorFor(other), config.module);
         assertEq(account.transportFor(CustomTransport.context.selector), address(0));
         vm.prank(other);
         (bool success,) = proxy.call(_mark());
@@ -201,6 +207,14 @@ contract ModularPermissionsTest is ModularSetup {
             _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
         );
         config.selectors[1] = account.removeTransport.selector;
+        _reject(
+            _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
+        );
+        config.selectors[1] = account.setTransportExecutor.selector;
+        _reject(
+            _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
+        );
+        config.selectors[1] = account.transportExecutor.selector;
         _reject(
             _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
         );
@@ -398,42 +412,31 @@ contract ModularValidationTest is ModularSetup {
     }
 }
 
-contract ModularIntegrationTest is ModularSetup {
-    function _redeem(bytes32 mode, bytes memory execution, uint256 gasLimit) private {
-        bytes4 callback = mode == BASIC ? IERC7821.execute.selector : Transport7710.executeFromExecutor.selector;
-        bytes32 digest = manager.delegationHash(proxy, address(this), callback, mode, execution, DEADLINE, gasLimit, "");
-        bytes[] memory contexts = new bytes[](1);
-        bytes32[] memory modes = new bytes32[](1);
-        bytes[] memory executions = new bytes[](1);
-        contexts[0] = abi.encodePacked(proxy, callback, DEADLINE, gasLimit, _sig(OWNER_KEY, digest));
-        modes[0] = mode;
-        executions[0] = execution;
-        manager.redeemDelegations(contexts, modes, executions);
-    }
-
+contract ModularIntegrationTest is ModularSetup, DelegationSetup {
     function testAllThreeTransportsShareOneSignerButCheckTheirOwnCallers() public {
+        _deployManager();
         AccountModular.Transport[] memory configs = new AccountModular.Transport[](3);
         configs[0] = _aa();
         configs[1] = _frames();
-        configs[2] = _delegation();
+        configs[2] = TransportConfigs.erc7710(module7710);
         _installInitial(configs);
-        assertEq(account.executorFor(address(manager)), module7710);
+        assertEq(account.executorFor(address(MM)), module7710);
         assertEq(account.executorFor(EP), module4337);
         assertEq(account.transportFor(TransportFrames.verifyFrame.selector), moduleFrames);
         Execution[] memory calls = new Execution[](1);
         calls[0] = Execution(address(marker), 0, abi.encodeCall(marker.mark, ()));
         _receipt(_ordinary(), true);
-        vm.expectCall(module7710, abi.encodePacked(IERC7821.execute.selector), 1);
+        // An empty delegation chain is MetaMask's self-authorized callback to the redeemer.
+        bytes memory redeem = _redemption(abi.encode(new IMetaMask.Delegation[](0)), BASIC, abi.encode(calls));
+        vm.expectCall(module7710, abi.encodePacked(Transport7710.executeFromExecutor.selector), 1);
         vm.expectCall(moduleFrames, abi.encodePacked(IERC7821.execute.selector), 0);
-        _redeem(BASIC, abi.encode(calls), 200_000);
+        _sender(redeem);
         _sender(_mark());
         assertEq(marker.hits(), 3);
         assertEq(marker.lastCaller(), proxy);
-        assertEq(manager.delegationNonce(proxy), 1);
         _assertState(1);
 
-        bytes memory removal = _single(1, _remove(moduleFrames));
-        _redeem(bytes32(0), abi.encodePacked(proxy, uint256(0), removal), 0);
+        _sender(_remove(moduleFrames));
         assertEq(account.executorFor(proxy), address(0));
         assertEq(account.transportFor(TransportFrames.verifyFrame.selector), address(0));
         _assertState(2);
@@ -441,44 +444,21 @@ contract ModularIntegrationTest is ModularSetup {
         account.execute(BASIC, abi.encode(calls));
         assertEq(marker.hits(), 4);
         assertEq(marker.lastCaller(), proxy);
-        assertEq(manager.delegationNonce(proxy), 2);
 
         _manage(_remove(module7710));
         _assertState(3);
-        assertEq(account.executorFor(address(manager)), address(0));
-        assertEq(manager.delegationNonce(proxy), 2);
+        assertEq(account.executorFor(address(MM)), address(0));
+        assertEq(account.transportFor(Transport7710.redeemDelegations.selector), address(0));
         vm.expectRevert(
             abi.encodeWithSelector(
                 AccountModular.SelectorUnavailable.selector, Transport7710.executeFromExecutor.selector
             )
         );
-        vm.prank(address(manager));
+        vm.prank(address(MM));
         Transport7710(proxy).executeFromExecutor(BASIC, abi.encode(calls));
-        _manage(_install(_delegation()));
-        assertEq(manager.delegationNonce(proxy), 2);
+        _manage(_install(TransportConfigs.erc7710(module7710)));
         _receipt(_ordinary(), true);
         _assertState(4);
-    }
-
-    function testRemovalCannotContinueWithAnotherDelegation() public {
-        _direct(_delegation());
-        bytes[] memory contexts = new bytes[](2);
-        bytes32[] memory modes = new bytes32[](2);
-        bytes[] memory executions = new bytes[](2);
-        executions[0] = abi.encodePacked(proxy, uint256(0), _single(1, _remove(module7710)));
-        bytes4 callback = Transport7710.executeFromExecutor.selector;
-        bytes32 digest =
-            manager.delegationHash(proxy, address(this), callback, modes[0], executions[0], DEADLINE, 0, "");
-        contexts[0] = abi.encodePacked(proxy, callback, DEADLINE, uint256(0), _sig(OWNER_KEY, digest));
-        // The route must be checked before even parsing the second context.
-        vm.expectRevert(DelegationManager.InvalidRoute.selector);
-        manager.redeemDelegations(contexts, modes, executions);
-        _assertState(1);
-        assertEq(account.transportFor(Transport7710.executeFromExecutor.selector), module7710);
-        assertEq(manager.delegationNonce(proxy), 0);
-        _redeem(modes[0], executions[0], 0);
-        _assertState(2);
-        assertEq(account.transportFor(Transport7710.executeFromExecutor.selector), address(0));
     }
 
     function testSignedFirstUseBindsAllRoutesAndFailedInstallRollsBackDeployment() public {
@@ -556,6 +536,8 @@ contract ModularIntegrationTest is ModularSetup {
         TransportFrames(moduleFrames).verifyFrame(bytes32(0));
         vm.expectRevert(Transport.Unauthorized.selector);
         Transport7710(module7710).executeFromExecutor(BASIC, "");
+        vm.expectRevert(Transport.Unauthorized.selector);
+        Transport7710(module7710).redeemDelegations(new bytes[](0), new bytes32[](0), new bytes[](0));
         vm.prank(EP);
         vm.expectRevert(Transport.Unauthorized.selector);
         Transport4337(module4337).execute(BASIC, "");

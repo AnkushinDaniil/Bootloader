@@ -32,10 +32,16 @@ library TransportConfigs {
         return AccountModular.Transport(module, selectors, address(0));
     }
 
+    /// @dev MetaMask Delegation Framework v1.3.0. Check the singleton deployment on the intended chain.
+    function erc7710(address module) internal view returns (AccountModular.Transport memory) {
+        return erc7710(module, 0xdb9B1e94B5b69Df7e401DDbedE43491141047dB3);
+    }
+
     function erc7710(address module, address manager) internal view returns (AccountModular.Transport memory) {
         require(manager.code.length != 0 && manager != module, AccountModular.InvalidTransport());
-        bytes4[] memory selectors = new bytes4[](1);
+        bytes4[] memory selectors = new bytes4[](2);
         selectors[0] = Transport7710.executeFromExecutor.selector;
+        selectors[1] = Transport7710.redeemDelegations.selector;
         return AccountModular.Transport(module, selectors, manager);
     }
 }

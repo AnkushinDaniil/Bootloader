@@ -16,7 +16,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     using TransientSlot for TransientSlot.Bytes32Slot;
     using TransientSlot for TransientSlot.AddressSlot;
 
-    /// @dev executor is an external caller of execute, or zero for a selector-only module.
+    /// @dev The executor is the module's trusted external caller, or zero for a selector-only module.
     struct Transport {
         address module;
         bytes4[] selectors;
@@ -42,6 +42,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
 
     event TransportInstalled(address indexed module, bytes4[] selectors, address indexed executor);
     event TransportRemoved(address indexed module);
+    event TransportExecutorChanged(address indexed module, address indexed previous, address indexed current);
 
     /// @notice Migration has already installed the effective signer list and advanced the shared nonce.
     function activate(bytes32 expectedSigner, Transport[] calldata initial) external {
@@ -87,9 +88,14 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         return _routes().executor[caller];
     }
 
+    /// @notice Read the configured caller without copying the module's selectors.
+    function transportExecutor(address module) external view returns (address) {
+        return _routes().installed[module].executor;
+    }
+
     function _standaloneUpdate(bytes4 selector) internal pure override returns (bool) {
         return selector == this.installTransport.selector || selector == this.removeTransport.selector
-            || super._standaloneUpdate(selector);
+            || selector == this.setTransportExecutor.selector || super._standaloneUpdate(selector);
     }
 
     function installTransport(Transport calldata config) external onlySelf {
@@ -112,16 +118,35 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
             require(!_reserved(selector) && routes.selector[selector] == address(0), SelectorUnavailable(selector));
             routes.selector[selector] = module;
         }
-        if (config.executor != address(0)) {
-            require(
-                config.executor != address(this) && routes.executor[config.executor] == address(0),
-                ExecutorUnavailable(config.executor)
-            );
-            routes.executor[config.executor] = module;
-        }
         installed.selectors = config.selectors;
-        installed.executor = config.executor;
+        if (config.executor != address(0)) _bindExecutor(routes, module, config.executor);
         emit TransportInstalled(module, config.selectors, config.executor);
+    }
+
+    function _bindExecutor(Routes storage routes, address module, address executor) private {
+        require(executor != address(this) && routes.executor[executor] == address(0), ExecutorUnavailable(executor));
+        routes.executor[executor] = module;
+        routes.installed[module].executor = executor;
+    }
+
+    /// @notice Replace a transport's trusted contract, or clear it without removing its selectors.
+    function setTransportExecutor(address module, address executor) external onlySelf {
+        require(msg.data.length == 68, InvalidUpdates());
+        Routes storage routes = _routes();
+        ModuleRoutes storage installed = routes.installed[module];
+        address previous = installed.executor;
+        require(_hasRoutes(installed) && previous != executor, InvalidTransport());
+        if (previous != address(0)) delete routes.executor[previous];
+        if (executor == address(0)) {
+            // An executor-only module must be removed instead of leaving an empty registration.
+            require(installed.selectors.length != 0, InvalidTransport());
+            delete installed.executor;
+        } else {
+            require(module.code.length != 0 && executor.code.length != 0 && executor != module, InvalidTransport());
+            _bindExecutor(routes, module, executor);
+        }
+        ++_layout().updateNonce;
+        emit TransportExecutorChanged(module, previous, executor);
     }
 
     /// @notice Remove using stored metadata, even if the module disappeared or its code changed.
@@ -150,7 +175,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
             require(msg.sender == PENDING_CALLER_SLOT.asAddress().tload(), PendingExecution());
         }
         if (msg.sender == address(this)) {
-            _run(_checkedBatch(msg.data, this.execute.selector), false);
+            _run(_checkedBatch(msg.data, this.execute.selector, ATOMIC_BATCH_MODE), false);
             return;
         }
         address module = _routes().executor[msg.sender];
@@ -182,6 +207,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
             || s == this.supportsExecutionMode.selector || s == this.activate.selector
             || s == this.initialAuthority.selector || s == this.implementation.selector
             || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
+            || s == this.setTransportExecutor.selector || s == this.transportExecutor.selector
             || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
             || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signers.selector
