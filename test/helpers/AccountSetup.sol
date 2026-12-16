@@ -16,7 +16,6 @@ import {BootloaderFactory} from "../../src/BootloaderFactory.sol";
 import {AccountUpdates} from "../../src/examples/AccountUpdates.sol";
 import {FrameCode} from "../fixtures/FrameCode.sol";
 import {AccountModular} from "../../src/examples/AccountModular.sol";
-import {DelegationManager} from "../../src/examples/transports/DelegationManager.sol";
 import {Transport4337} from "../../src/examples/transports/Transport4337.sol";
 import {FrameClaims} from "../../src/examples/transports/frames/FrameClaims.sol";
 import {TransportConfigs} from "../../src/examples/TransportConfigs.sol";
@@ -62,7 +61,6 @@ abstract contract AccountSetup is Test {
     address internal module4337;
     address internal moduleFrames;
     address internal module7710;
-    DelegationManager internal manager;
     FrameClaims internal claims;
     Factory4337 internal adapter4337;
     FactoryFrames internal adapterFrames;
@@ -110,7 +108,6 @@ abstract contract AccountSetup is Test {
     }
 
     function _setup7710() internal {
-        manager = DelegationManager(_deploy("DelegationManager.sol:DelegationManager", ""));
         module7710 = _deploy("Transport7710.sol:Transport7710", "");
     }
 
@@ -289,10 +286,6 @@ abstract contract AccountSetup is Test {
 
     function _frames() internal view returns (AccountModular.Transport memory) {
         return TransportConfigs.frames(moduleFrames);
-    }
-
-    function _delegation() internal view returns (AccountModular.Transport memory) {
-        return TransportConfigs.erc7710(module7710, address(manager));
     }
 
     function _install(AccountModular.Transport memory config) internal pure returns (bytes memory) {

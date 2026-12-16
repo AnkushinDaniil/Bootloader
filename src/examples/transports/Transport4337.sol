@@ -73,7 +73,9 @@ contract Transport4337 is BatchTransport, IAccount {
 
         // Run the same read-only batch checks for a well-formed dummy signature.
         // Never apply an update or arm execution on failed authentication.
-        if (!update || op.callData.length != 0) _checkedBatch(op.callData, IERC7821.execute.selector);
+        if (!update || op.callData.length != 0) {
+            _checkedBatch(op.callData, IERC7821.execute.selector, ATOMIC_BATCH_MODE);
+        }
         if (!authorized) return 1;
 
         if (update) {

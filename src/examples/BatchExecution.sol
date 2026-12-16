@@ -2,9 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {LowLevelCall} from "@openzeppelin/contracts/utils/LowLevelCall.sol";
-import {ATOMIC_BATCH_MODE, EXECUTION_DATA_OFFSET} from "./ExampleConstants.sol";
+import {EXECUTION_DATA_OFFSET} from "./ExampleConstants.sol";
 
-/// @dev The account and its executors share the same atomic batch format and target restrictions.
+/// @dev The account and its executors share the same batch format and target restrictions.
 abstract contract BatchExecution {
     struct Call {
         address target;
@@ -25,10 +25,14 @@ abstract contract BatchExecution {
     }
 
     /// @dev Validate the complete envelope before the first call, including during UserOp validation.
-    function _checkedBatch(bytes calldata encoded, bytes4 selector) internal view returns (Call[] memory calls) {
+    function _checkedBatch(bytes calldata encoded, bytes4 selector, bytes32 expectedMode)
+        internal
+        view
+        returns (Call[] memory calls)
+    {
         require(encoded.length >= EXECUTION_DATA_OFFSET, InvalidApplication());
         calls = abi.decode(encoded[EXECUTION_DATA_OFFSET:], (Call[]));
-        bytes memory canonical = abi.encodeWithSelector(selector, ATOMIC_BATCH_MODE, abi.encode(calls));
+        bytes memory canonical = abi.encodeWithSelector(selector, expectedMode, abi.encode(calls));
         require(calls.length != 0 && keccak256(encoded) == keccak256(canonical), InvalidApplication());
         for (uint256 i; i < calls.length; ++i) {
             require(calls[i].target != address(0) && calls[i].target != address(this), InvalidApplication());

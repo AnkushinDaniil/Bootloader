@@ -1,7 +1,7 @@
 // Run from the repository root after forge build. No RPC or private material is needed.
 const { readFileSync } = require("node:fs");
 const {
-  AbiCoder, Interface, Wallet, ZeroHash, concat, encodeRlp, getCreateAddress,
+  AbiCoder, Interface, Wallet, ZeroHash, concat, dataSlice, encodeRlp, getCreateAddress,
   getCreate2Address, hexlify, keccak256, toBeArray, toBeHex, zeroPadValue
 } = require("ethers");
 const abi = AbiCoder.defaultAbiCoder();
@@ -22,6 +22,10 @@ const ecdsa = contract("Secp256k1Verifier", [], "Verifiers");
 const sphincs = contract("SphincsVerifier", [], "Verifiers");
 const primitive = child(sphincs);
 const modular = contract("AccountModular");
+// The external singleton uses MetaMask's published salt and initcode, not the local zero salt.
+const { transactions } = require("../lib/delegation-framework/broadcast/DeployDelegationFramework.s.sol/1/run-latest.json");
+const { transaction: { to, input } } = transactions.find(t => t.contractName === "DelegationManager");
+const delegationManager = deploy(dataSlice(input, 32), to, dataSlice(input, 0, 32));
 const frameCode = readFileSync("test/fixtures/FrameCode.sol", "utf8");
 const yul = name => deploy("0x" + frameCode.match(new RegExp(name + '\\s*=\\s*hex"([0-9a-f]+)"'))[1]);
 const frameHelper = yul("FRAME_HELPER");
@@ -56,7 +60,7 @@ console.log(JSON.stringify({
   deployer, salt, factory, bootloader, ecdsa, sphincs, primitive, initial, signerHash, proxy,
   entryPoint, senderCreator, modular,
   transport4337: contract("Transport4337"), transport7710: contract("Transport7710"),
-  transport1271: contract("Transport1271"), delegationManager: contract("DelegationManager"),
+  transport1271: contract("Transport1271"), delegationManager,
   transportFrames: contract("TransportFrames", [frameClaims]), frameHelper, sphincsProof, frameClaims,
   adapter4337: contract("Factory4337", [factory, senderCreator], "FactoryAdapters"),
   adapterFrames: contract("FactoryFrames", [factory]),

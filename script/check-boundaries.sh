@@ -15,8 +15,9 @@ aa='account-abstraction|EntryPoint|ERC4337Utils|BatchExecutionLib|TransientAuthL
 batch='ERC7821|BatchExecution|BatchTransport'
 schemes='SlotDerivation\.sol|src/examples/Verifiers\.sol|/lean-account/src/|/lean-sphincs/|/ECDSA\.sol|/SignatureChecker\.sol'
 methods='ecdsaVerifier|oneTime|isRetired|sphincsVerifier|verifierSetHash|signer\('
-delegation='redeemDelegations|delegationNonce|delegationHash|supportsDelegationMode'
-management='installTransport|removeTransport|activate|transportFor|executorFor'
+manager_methods='delegationNonce|delegationHash|supportsDelegationMode|disableDelegation|enableDelegation'
+delegation="redeemDelegations|$manager_methods"
+management='installTransport|removeTransport|setTransportExecutor|transportExecutor|activate|transportFor|executorFor'
 transport_methods="validateUserOp|entryPoint|senderCreator|[Ff]rame|^execute\(|executeFromExecutor|executionHash|supportsExecutionMode|$delegation|$management|isValidSignature|executeWithAction"
 for unit in Bootloader BootloaderFactory Deploy; do
   file=$unit
@@ -91,19 +92,20 @@ jq -e --argjson updates "$updates" '
     "initialAuthority()":"bcb635fe",
     "installTransport((address,bytes4[],address))":"51235b34",
     "removeTransport(address)":"353876a9",
+    "setTransportExecutor(address,address)":"bc949c4c",
     "supportsExecutionMode(bytes32)":"d03c7914",
     "transport(address)":"fb5c74b6",
+    "transportExecutor(address)":"96a9e9b5",
     "transportFor(bytes4)":"ae05e212"
   })
 ' out/AccountModular.sol/AccountModular.json >/dev/null
 
-# Only transports with external executors expose execute. Frames authorizes native account self-calls.
+# Only ERC-4337 handles execute. The external ERC-7710 manager uses executeFromExecutor.
 module_sources="$schemes|src/(examples/(AccountModular|AccountUpdates)|Bootloader|auth/(KeyConfig|AccountAuth))"
 module_methods="$management|proxiableUUID|migrate|setSigner|checkSigners|updateImplementation|updateSigners|executeUpdates|executeWithSignature|signers?\(|authorityHash"
 check_unit Transport1271 Transport1271 "$module_sources|$frames|$aa|$batch|Transport4337|Transport7710|DelegationManager" "$module_methods|$frames|$delegation|^execute"
 check_unit Transport4337 Transport4337 "$module_sources|$frames|Transport7710|Transport1271|EstimateVerifier" "$module_methods|$frames|$delegation"
-check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager" "$module_methods|$frames|$delegation|validateUserOp|entryPoint|isValidSignature"
-check_unit DelegationManager DelegationManager "$module_sources|$frames|$aa|/Transport(4337|7710)?\.sol" "$module_methods|$frames|validateUserOp|entryPoint|^execute"
+check_unit Transport7710 Transport7710 "$module_sources|$frames|$aa|Transport4337|DelegationManager|lib/delegation-framework/" "$module_methods|$frames|$manager_methods|validateUserOp|entryPoint|isValidSignature"
 check_unit TransportFrames TransportFrames "$module_sources|$aa|$batch|/Frame(Claims|Code)\.sol|Transport7710" "$module_methods|$delegation|validateUserOp|entryPoint|frameClaim"
 jq -e '
   .methodIdentifiers == {
@@ -117,10 +119,7 @@ jq -e '
   (all(.abi[] | select(.type == "function"); .stateMutability == "view"))
 ' out/Transport1271.sol/Transport1271.json >/dev/null
 for module in Transport4337 Transport7710; do
-  jq -e '
-    .methodIdentifiers["execute(bytes32,bytes)"] == "e9ae5c53" and
-    (all(.abi[]; .type != "fallback" and .type != "receive"))
-  ' "out/$module.sol/$module.json" >/dev/null
+  jq -e 'all(.abi[]; .type != "fallback" and .type != "receive")' "out/$module.sol/$module.json" >/dev/null
 done
 # An installed route must never be shadowed by a native function on the router.
 reserved=$(sed -n '/function _reserved(/,/^    }/p' src/examples/AccountModular.sol)
@@ -157,12 +156,12 @@ jq -e '.methodIdentifiers == {
     "validateUserOp((address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes),bytes32,uint256)":"19822f7c",
     "validationUpdateHash(bytes32,bytes)":"6a6775c3"
 }' out/Transport4337.sol/Transport4337.json >/dev/null
-jq -e '.methodIdentifiers == {
-    "execute(bytes32,bytes)": "e9ae5c53",
-    "executeFromExecutor(bytes32,bytes)": "d691c964"
-}' out/Transport7710.sol/Transport7710.json >/dev/null
 jq -e '
-  .methodIdentifiers["redeemDelegations(bytes[],bytes32[],bytes[])"] == "cef6d209" and
-  .methodIdentifiers["delegationNonce(address)"] == "94b7175c"
-' out/DelegationManager.sol/DelegationManager.json >/dev/null
+  .methodIdentifiers == {
+    "redeemDelegations(bytes[],bytes32[],bytes[])":"cef6d209",
+    "executeFromExecutor(bytes32,bytes)":"d691c964"
+  } and
+  any(.abi[]; .name == "redeemDelegations" and .stateMutability == "nonpayable" and .outputs == []) and
+  any(.abi[]; .name == "executeFromExecutor" and .stateMutability == "payable" and [.outputs[].type] == ["bytes[]"])
+' out/Transport7710.sol/Transport7710.json >/dev/null
 echo "Passed the Bootloader, modular account, transport, verifier and factory boundary checks."

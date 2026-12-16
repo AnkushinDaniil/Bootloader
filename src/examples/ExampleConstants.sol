@@ -20,15 +20,11 @@ bytes32 constant SIGNED_UPDATE_TYPEHASH = keccak256("SignedUpdate(bytes32 state,
 bytes32 constant ACCOUNT_SIGNATURE_TYPEHASH = keccak256("AccountSignature(bytes32 state,address caller,bytes32 hash)");
 bytes4 constant INVALID_SIGNATURE = 0xffffffff;
 
-// ERC-7710 and ERC-7579 single calls
+// ERC-7579 modes accepted by the delegation manager callback
 uint256 constant SINGLE_HEADER_SIZE = 20 + 32;
-uint256 constant DELEGATION_HEADER_SIZE = 20 + 4 + 32 + 32;
 bytes32 constant SINGLE_DEFAULT = bytes32(0);
 bytes32 constant SINGLE_TRY = bytes32(bytes2(0x0001));
-bytes32 constant DELEGATION_TYPEHASH = keccak256(
-    "Delegation(address account,bytes32 state,address redeemer,uint256 nonce,bytes4 callback,bytes32 mode,bytes execution,uint256 deadline,uint256 gasLimit,bytes updates)"
-);
-uint256 constant DELEGATION_GAS_RESERVE = 60_000;
+bytes32 constant BATCH_TRY = bytes32(bytes2(0x0101));
 
 // ERC-4337 and ERC-7821
 address constant ENTRY_POINT_V09 = 0x433709009B8330FDa32311DF1C2AFA402eD8D009;

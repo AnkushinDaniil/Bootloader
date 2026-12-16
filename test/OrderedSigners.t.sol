@@ -2,9 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
-import {IERC7579Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {LeanSphincsSigner as PQ} from "lean/test/utils/LeanSphincsSigner.sol";
 import {Bootloader} from "../src/Bootloader.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
@@ -12,13 +12,13 @@ import {Signer} from "../src/auth/Signer.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {TransportConfigs} from "../src/examples/TransportConfigs.sol";
-import {DelegationManager} from "../src/examples/transports/DelegationManager.sol";
 import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
 import {Transport4337} from "../src/examples/transports/Transport4337.sol";
 import {FrameClaims} from "../src/examples/transports/frames/FrameClaims.sol";
+import {DelegationSetup, IMetaMask} from "./helpers/DelegationSetup.sol";
 import {FrameSetup} from "./helpers/FrameSetup.sol";
 
-contract OrderedSignersTest is FrameSetup {
+contract OrderedSignersTest is FrameSetup, DelegationSetup {
     function _select(Signer[] memory list) private {
         proxy = issuer.getAddress(list, 0);
         account = AccountModular(payable(proxy));
@@ -104,10 +104,12 @@ contract OrderedSignersTest is FrameSetup {
         assertEq(ep.getNonce(proxy, 0), nonce);
     }
 
-    function test1271AndDelegationUseEverySignerBeforeAnyOptionalExecution() public {
+    function testMetaMaskDelegationRequiresEverySignerInOrder() public {
+        _deployManager();
+        _deployEnforcers();
         PQ.Key memory pq = PQ.keygen(keccak256("permission"), 5);
         AccountModular.Transport[] memory routes = new AccountModular.Transport[](2);
-        routes[0] = _delegation();
+        routes[0] = TransportConfigs.erc7710(module7710);
         routes[1] = TransportConfigs.erc1271(_deploy("Transport1271.sol:Transport1271", ""));
         _start(pq, routes);
         bytes32 hash = keccak256("application");
@@ -126,30 +128,24 @@ contract OrderedSignersTest is FrameSetup {
         assertEq(IERC1271(proxy).isValidSignature(hash, _sig(OWNER_KEY, digest)), bytes4(0xffffffff));
         assertEq(IERC1271(proxy).isValidSignature(hash, bytes.concat(signed, hex"00")), bytes4(0xffffffff));
         assertEq(IERC1271(proxy).isValidSignature(hash, signed), IERC1271.isValidSignature.selector);
-        bytes32[] memory modes = new bytes32[](1);
-        modes[0] = bytes32(bytes2(0x0001));
-        bytes[] memory actions = new bytes[](1);
-        actions[0] = abi.encodePacked(address(marker), uint256(0), abi.encodeCall(marker.mark, ()));
-        bytes memory updates = _single(1, _keys(_ecdsa(owner)));
-        bytes4 callback = IERC7579Execution.executeFromExecutor.selector;
-        uint256 budget = 120_000;
-        digest = manager.delegationHash(proxy, address(this), callback, modes[0], actions[0], DEADLINE, budget, updates);
-        bytes memory header = abi.encodePacked(proxy, callback, DEADLINE, budget);
-        bytes[] memory contexts = new bytes[](1);
-        contexts[0] = bytes.concat(header, _sig(OWNER_KEY, digest));
-        vm.expectRevert(DelegationManager.InvalidRedemption.selector);
-        manager.redeemDelegations(contexts, modes, actions);
-        contexts[0] = bytes.concat(header, signed, updates);
-        vm.expectRevert(DelegationManager.InvalidSignature.selector);
-        manager.redeemDelegations(contexts, modes, actions);
-        assertEq(manager.delegationNonce(proxy), 0);
+        bytes memory action = abi.encodePacked(address(marker), uint256(0), abi.encodeCall(marker.mark, ()));
+        IMetaMask.Delegation memory grant = _exactGrant(proxy, address(this), EXACT, action);
+        digest = _typed(proxy, _delegationMessage(grant));
+        bytes memory ecdsa = _sig(OWNER_KEY, digest);
+        bytes memory sphincs = _pack(PQ.sign(pq, digest, 0));
+        grant.signature = ecdsa;
+        vm.expectRevert(IMetaMask.InvalidERC1271Signature.selector);
+        Address.functionCall(address(MM), _redemption(_context(grant), 0, action));
+        grant.signature = bytes.concat(sphincs, ecdsa);
+        vm.expectRevert(IMetaMask.InvalidERC1271Signature.selector);
+        Address.functionCall(address(MM), _redemption(_context(grant), 0, action));
         assertEq(marker.hits(), 0);
-        contexts[0] = bytes.concat(header, _approvalFor(pq, digest), updates);
-        manager.redeemDelegations(contexts, modes, actions);
-        assertEq(manager.delegationNonce(proxy), 1);
-        assertEq(account.updateNonce(), 2);
+        grant.signature = bytes.concat(ecdsa, sphincs);
+        Address.functionCall(address(MM), _redemption(_context(grant), 0, action));
+        assertEq(account.updateNonce(), 1);
         assertEq(marker.hits(), 1);
-        assertEq(account.signers().length, 1);
+        assertEq(marker.lastCaller(), proxy);
+        assertEq(account.signers().length, 2);
     }
 
     function testFramesRequiresBothNativeClaimsOverOneTransaction() public {
