@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
 import {BootloaderFactory} from "../src/BootloaderFactory.sol";
+import {DeterministicDeploy} from "./DeterministicDeploy.sol";
 
-/// @notice Deploy the canonical issuer and Bootloader independently of any wallet's verifiers.
-contract Deploy is Script {
+/// @notice Deploy the canonical issuer independently of verifiers, EntryPoint or a Frames helper.
+contract Deploy is DeterministicDeploy {
     function run() external returns (BootloaderFactory deployer) {
-        bytes memory code = vm.getCode("BootloaderFactory.sol:BootloaderFactory");
-        address issuer = vm.computeCreate2Address(0, keccak256(code), CREATE2_FACTORY);
-        if (issuer.code.length == 0) {
-            vm.startBroadcast();
-            (bool ok,) = CREATE2_FACTORY.call(bytes.concat(bytes32(0), code));
-            vm.stopBroadcast();
-            require(ok && issuer.code.length != 0, "CREATE2 failed");
-        }
-        deployer = BootloaderFactory(issuer);
-        console2.log("Factory", issuer);
-        console2.log("Bootloader", address(deployer.bootloader()));
+        deployer = BootloaderFactory(_deploy(vm.getCode("BootloaderFactory.sol:BootloaderFactory")));
+        address bootloader = address(deployer.bootloader());
+        bytes memory code = vm.getCode("ERC1967Proxy.sol:ERC1967Proxy");
+        console2.log("Factory", address(deployer));
+        console2.log("Bootloader", bootloader);
+        console2.log("Proxy init code hash");
+        console2.logBytes32(keccak256(bytes.concat(code, abi.encode(bootloader, bytes("")))));
     }
 }

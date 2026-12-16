@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {FrameConstants} from "../../ExampleConstants.sol";
-import {Frames} from "./Frames.sol";
+import {FrameConstants, Frames} from "../../../frames/Frames.sol";
 import {IFrameValidation} from "./IFrameValidation.sol";
 import {Transport} from "../Transport.sol";
 

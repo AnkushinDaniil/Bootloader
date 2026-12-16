@@ -3,10 +3,12 @@ pragma solidity ^0.8.28;
 
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {Bootloader} from "../src/Bootloader.sol";
+import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
+import {PortableDestination as Wallet} from "./helpers/PortableDestination.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 contract BootloaderExecutionTest is AccountSetup {
@@ -27,7 +29,7 @@ contract BootloaderExecutionTest is AccountSetup {
         Signer memory next = _ecdsa(vm.addr(nextKey));
         bytes32 state = keccak256(abi.encode(address(core), nonce, _list(_ecdsa(current))));
         bytes memory proof = _raw(nextKey, _proofDigest(state, next));
-        return abi.encodeCall(Bootloader.setSigners, (_list(next), _proofs(proof)));
+        return abi.encodeCall(IPortableAccount.setSigners, (_list(next), _proofs(proof)));
     }
 
     function _approve(uint256 key, uint256 nonce, bytes[] memory calls) private view returns (bytes memory) {
@@ -82,12 +84,39 @@ contract BootloaderExecutionTest is AccountSetup {
         assertEq(account.updateNonce(), 2);
     }
 
+    function testSignedSplitAndPairedRotationToDestinationRequiringB() public {
+        Signer[] memory replacement = _list(_ecdsa(other));
+        Wallet target = new Wallet(keccak256(abi.encode(replacement)));
+        bytes[] memory calls = _migration(address(target), "");
+        bytes memory authorization = _approve(OWNER_KEY, 0, calls);
+        vm.expectRevert(AccountAuth.InvalidImplementation.selector);
+        issuer.createAccount(_list(_ecdsa(owner)), 0, calls, authorization);
+        assertEq(proxy.code.length, 0);
+        uint256 snap = vm.snapshotState();
+        _signerOnly();
+        vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
+        boot.migrateWithClaim(address(target), "", DEADLINE);
+        vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
+        boot.migrateSigned(address(target), "", DEADLINE, authorization);
+        boot.execute(OPDATA, _bootData(address(this), calls, _approve(OTHER_KEY, 1, calls)));
+        assertEq(_target(), address(target));
+        assertEq(boot.updateNonce(), 2);
+        assertEq(abi.encode(boot.signers()), abi.encode(replacement));
+        assertTrue(vm.revertToState(snap));
+
+        calls = _updates(_rotate(owner, 0, OTHER_KEY), calls[0]);
+        issuer.createAccount(_list(_ecdsa(owner)), 0, calls, _approve(OWNER_KEY, 0, calls));
+        assertEq(_target(), address(target));
+        assertEq(boot.updateNonce(), 2);
+        assertEq(abi.encode(boot.signers()), abi.encode(replacement));
+    }
+
     function testInitializationCannotRunAgainAndOnlySelfCanWrite() public {
         _signerOnly();
         Signer memory initial = _ecdsa(owner);
         vm.prank(address(issuer));
-        vm.expectRevert(Bootloader.Unauthorized.selector);
-        boot.initializeBootloader(_list(initial));
+        vm.expectRevert(AccountAuth.AlreadyInitialized.selector);
+        boot.initializeProxy(_list(initial), 0);
         vm.expectRevert(Bootloader.Unauthorized.selector);
         boot.setSigners(_list(initial), _proofs(""));
         vm.expectRevert(Bootloader.Unauthorized.selector);
@@ -165,7 +194,7 @@ contract BootloaderExecutionTest is AccountSetup {
         bytes memory rotation = _rotate(other, 1, OWNER_KEY);
         bytes memory migration = abi.encodeCall(Bootloader.migrate, (implementation, _activate(_ecdsa(other))));
         _reject(new bytes[](0));
-        _reject(_only(abi.encodeCall(Bootloader.initializeBootloader, _list(_ecdsa(other)))));
+        _reject(_only(abi.encodeCall(Bootloader.initializeProxy, (_list(_ecdsa(other)), 0))));
         _reject(_only(abi.encodeCall(Bootloader.execute, (OPDATA, _bootData(address(this), _only(rotation), "")))));
         _reject(_only(_mark()));
         bytes[] memory calls = new bytes[](2);

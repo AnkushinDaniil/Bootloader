@@ -7,7 +7,11 @@ import {Signer, SignerLib} from "./Signer.sol";
 /// @dev The verifying contract is the address that checks the permission (proxy or manager).
 abstract contract TypedData {
     function _typed(bytes32 message) internal view returns (bytes32) {
-        bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this)));
+        return _typedFor(NAME_HASH, address(this), message);
+    }
+
+    function _typedFor(bytes32 name, address account, bytes32 message) internal view returns (bytes32) {
+        bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, name, VERSION_HASH, block.chainid, account));
         return keccak256(abi.encodePacked(EIP712_PREFIX, domain, message));
     }
 }

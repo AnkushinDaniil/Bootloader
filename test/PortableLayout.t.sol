@@ -6,6 +6,7 @@ import {VmSafe} from "forge-std/Vm.sol";
 import {SlotDerivation} from "@openzeppelin/contracts/utils/SlotDerivation.sol";
 import {LeanSphincsSigner as PQ} from "lean/test/utils/LeanSphincsSigner.sol";
 import {Bootloader} from "../src/Bootloader.sol";
+import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {SIGNER_STORAGE} from "../src/Constants.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {Signer, SignerLib} from "../src/auth/Signer.sol";
@@ -13,7 +14,7 @@ import {AccountModular} from "../src/examples/AccountModular.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
 /// @dev Independent of the production layout and verifier types. The slot and struct
-/// match kassandraoftroy/lean-account 0eac2ec, IPortableAccountCore.sol.
+/// match lean-account PR #8 at 4fdc0a23, interfaces/IPortableAccountCore.sol.
 contract ReferenceReader {
     struct Credential {
         address verifier;
@@ -97,7 +98,7 @@ contract PortableLayoutTest is AccountSetup {
         bytes[] memory proofs = new bytes[](2);
         proofs[1] = _raw(OTHER_KEY, _proofDigest(before, next, 1));
         bytes[] memory calls = new bytes[](1);
-        calls[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
+        calls[0] = abi.encodeCall(IPortableAccount.setSigners, (next, proofs));
         bytes32 hash = _bootHash(proxy, address(this), initial, 0, calls);
         Bootloader(proxy)
             .execute(

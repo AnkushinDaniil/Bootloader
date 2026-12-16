@@ -4,12 +4,10 @@ pragma solidity ^0.8.28;
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {Bootloader} from "../src/Bootloader.sol";
+import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
-
-contract PairTaker {
-    function take() external {}
-}
+import {PortableDestination} from "./helpers/PortableDestination.sol";
 
 contract AllOfRootTest is AccountSetup {
     uint256 internal constant CHAIN_B = 8453;
@@ -30,7 +28,7 @@ contract AllOfRootTest is AccountSetup {
         (keys[0], keys[1]) = (abi.encodePacked(pq.pkSeed, pq.pkRoot), abi.encodePacked(owner));
         initial = Signer(allOf, abi.encode(verifiers, keys));
         sender = issuer.getAddress(_list(initial), 0);
-        taker = address(new PairTaker());
+        taker = address(new PortableDestination(0));
     }
 
     function _only(bytes memory data) private pure returns (bytes[] memory calls) {
@@ -66,7 +64,7 @@ contract AllOfRootTest is AccountSetup {
 
     function testBrokenEcdsaHalfCannotTakeUndeployedChain() public {
         vm.chainId(CHAIN_B);
-        bytes[] memory grab = _migration(taker, abi.encodeCall(PairTaker.take, ()));
+        bytes[] memory grab = _migration(taker, abi.encodeCall(PortableDestination.setup, ()));
         bytes32 digest = _digest(grab);
         bytes memory ecdsaOnly = _raw(OWNER_KEY, digest);
 
@@ -90,7 +88,7 @@ contract AllOfRootTest is AccountSetup {
             vm.chainId(chain == 1 ? 1 : CHAIN_B);
             assertEq(issuer.getAddress(_list(initial), 0), sender);
             bytes[] memory rotation =
-                _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
+                _only(abi.encodeCall(IPortableAccount.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
             bytes32 digest = _digest(rotation);
             issuer.createAccount(
                 _list(initial), 0, rotation, _both(LeanSphincsSigner.sign(pq, digest, 0), _raw(OWNER_KEY, digest))

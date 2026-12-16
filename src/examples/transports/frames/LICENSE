@@ -1,4 +1,4 @@
-test/fixtures/FrameCode.sol, IFrameVerifier.sol and FrameHelper.yul
+test/fixtures/FrameCode.sol, src/frames/IFrameVerifier.sol and FrameHelper.yul
 ethereum/lean-account, commit 9b9fda777ffcbdd70bfe8a6920f2debe82c12895
 
 MIT License

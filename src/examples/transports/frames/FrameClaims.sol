@@ -2,9 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IERC7913SignatureVerifier} from "@openzeppelin/contracts/interfaces/IERC7913.sol";
-import {FrameConstants} from "../../ExampleConstants.sol";
-import {Frames} from "./Frames.sol";
-import {IFrameVerifier} from "./IFrameVerifier.sol";
+import {FrameConstants, Frames} from "../../../frames/Frames.sol";
 import {Signer} from "../../../auth/Signer.sol";
 import {ITransportAccount} from "../ITransportAccount.sol";
 import {IFrameValidation} from "./IFrameValidation.sol";
@@ -46,9 +44,7 @@ contract FrameClaims is IFrameValidation {
             if (key.length != 36) return (address(0), 0);
             return (sphincsProof, keccak256(key));
         }
-        (bool ok, bytes memory data) = address(verifier).staticcall(abi.encodeCall(IFrameVerifier.frameClaim, key));
-        if (!ok || data.length != 64) return (address(0), 0);
-        return abi.decode(data, (address, bytes32));
+        return Frames.resolve(verifier, key);
     }
 
     function validateFrame() external view returns (uint256 scope) {
@@ -57,17 +53,7 @@ contract FrameClaims is IFrameValidation {
         uint256 index = frameHelper.txParam(FrameConstants.CURRENT_FRAME_INDEX);
         _requireFinalSelfCall(index + 1);
         uint256 digest = frameHelper.txParam(FrameConstants.SIG_HASH);
-        bytes32[] memory seen = new bytes32[](active.length);
-        for (uint256 i; i < active.length; ++i) {
-            (address proof, bytes32 key) = frameClaim(active[i].verifier, active[i].key);
-            require(proof != address(0) && key != 0, NoFrameVerifier());
-            bytes32 claim = keccak256(abi.encode(proof, key));
-            for (uint256 j; j < i; ++j) {
-                require(seen[j] != claim, InvalidFrame());
-            }
-            seen[i] = claim;
-            require(frameHelper.hasClaim(proof, key, digest), MissingClaim(proof, key));
-        }
+        Frames.requireClaims(frameHelper, active, bytes32(digest), frameClaim);
         scope = frameHelper.frameParam(FrameConstants.ALLOWED_SCOPE, index);
         require(scope != 0, InvalidFrame());
     }
