@@ -20,7 +20,6 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     error InvalidSignature();
     error InvalidSetup();
     error Expired();
-    error InvalidKeySet();
 
     event ImplementationUpdated(uint256 indexed nonce, address indexed implementation, bytes32 initHash);
 
@@ -32,12 +31,12 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
         return StorageSlot.getBytes32Slot(ACTIVATION_SLOT);
     }
 
-    function signer() external view returns (Signer memory) {
-        return _signer();
+    function signers() external view returns (Signer[] memory) {
+        return _signers();
     }
 
     function authorityHash() public view returns (bytes32) {
-        return _authorityHash(_signer());
+        return _authorityHash(_signers());
     }
 
     function keyProofHash(bytes32 nextSigners, uint256 index) public view returns (bytes32) {
@@ -52,7 +51,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     }
 
     function signerHash() public view returns (bytes32) {
-        return keccak256(abi.encode(_signer()));
+        return keccak256(abi.encode(_signers()));
     }
 
     /// @dev Implementations may disallow an update while other work is pending.
@@ -64,22 +63,10 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
         _;
     }
 
-    /// @dev Keep the existing update selector and proof suffix. Only a singleton is valid.
-    function updateSigners(Signer[] calldata next) external onlySelf {
-        require(next.length == 1, InvalidKeySet());
-        bytes memory prefix = abi.encodeCall(this.updateSigners, next);
-        require(
-            msg.data.length >= prefix.length && keccak256(msg.data[:prefix.length]) == keccak256(prefix),
-            InvalidUpdates()
-        );
-        bytes calldata suffix = msg.data[prefix.length:];
-        bytes[] memory proofs = new bytes[](0);
-        if (suffix.length != 0) {
-            proofs = abi.decode(suffix, (bytes[]));
-            require(keccak256(abi.encode(proofs)) == keccak256(suffix), InvalidUpdates());
-        }
-        require(proofs.length <= 1, InvalidKeySet());
-        _replace(next[0], proofs.length == 0 ? bytes("") : proofs[0]);
+    /// @dev One raw proof per position. Retained pairs require an empty entry.
+    function updateSigners(Signer[] calldata next, bytes[] calldata proofs) external onlySelf {
+        require(keccak256(msg.data) == keccak256(abi.encodeCall(this.updateSigners, (next, proofs))), InvalidUpdates());
+        _replace(next, proofs);
     }
 
     /// @notice After installation, an authenticated self-call needs no separate migration signature.
@@ -94,18 +81,18 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     function _upgrade(address next, bytes memory initData, bytes calldata raw) private {
         // The external dispatcher or executeUpdates has already checked the selector.
         require(keccak256(raw[4:]) == keccak256(abi.encode(next, initData)), InvalidUpdates());
-        // An account advertising the signer profile must carry the same logical key.
+        // An account advertising the signer profile must carry the complete ordered list.
         // Other targets define their own authority through an explicit, signed initializer.
         bool compatible = ERC165Checker.supportsInterface(next, type(IAccountSigner).interfaceId);
         require(compatible || initData.length >= 4, InvalidImplementation());
-        bytes32 expected = signerHash();
-        uint256 epoch = ++_nonce().value;
+        bytes32 expected = compatible ? signerHash() : bytes32(0);
+        uint256 epoch = ++_layout().updateNonce;
         _installImplementation(next, initData);
         require(updateNonce() == epoch, InvalidImplementation());
         if (compatible) {
             IAccountSigner wallet = IAccountSigner(address(this));
             require(
-                wallet.signerHash() == expected && keccak256(abi.encode(wallet.signer())) == expected,
+                wallet.signerHash() == expected && keccak256(abi.encode(wallet.signers())) == expected,
                 InvalidImplementation()
             );
         }

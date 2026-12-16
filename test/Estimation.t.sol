@@ -49,7 +49,7 @@ contract EstimationTest is AccountSetup {
         assertTrue(result.targetSuccess);
         assertEq(abi.decode(result.targetResult, (uint256)), authorized && op.callData.length > 0 ? 1 : 0);
         assertEq(account.updateNonce(), authorized && rotates ? 2 : 1);
-        assertEq(account.signer().key, abi.encodePacked(authorized && rotates ? other : owner));
+        assertEq(account.signers()[0].key, abi.encodePacked(authorized && rotates ? other : owner));
         used = result.preOpGas;
         assertTrue(vm.revertToState(snapshot));
         assertEq(marker.hits(), 0);

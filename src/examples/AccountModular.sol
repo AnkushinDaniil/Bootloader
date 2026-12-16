@@ -43,7 +43,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     event TransportInstalled(address indexed module, bytes4[] selectors, address indexed executor);
     event TransportRemoved(address indexed module);
 
-    /// @notice Migration has already installed the effective signer and advanced the shared nonce.
+    /// @notice Migration has already installed the effective signer list and advanced the shared nonce.
     function activate(bytes32 expectedSigner, Transport[] calldata initial) external {
         require(_activation().value == 0, AlreadyInitialized());
         require(msg.sender == address(this) && ERC1967Utils.getImplementation() == SELF, Unauthorized());
@@ -95,7 +95,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
     function installTransport(Transport calldata config) external onlySelf {
         require(keccak256(msg.data) == keccak256(abi.encodeCall(this.installTransport, config)), InvalidUpdates());
         _install(config);
-        ++_nonce().value;
+        ++_layout().updateNonce;
     }
 
     function _install(Transport calldata config) private {
@@ -134,7 +134,7 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
         }
         if (config.executor != address(0)) delete routes.executor[config.executor];
         delete routes.installed[module];
-        ++_nonce().value;
+        ++_layout().updateNonce;
         emit TransportRemoved(module);
     }
 
@@ -184,9 +184,9 @@ contract AccountModular is AccountUpdates, BatchExecution, IERC7821, ReentrancyG
             || s == this.installTransport.selector || s == this.removeTransport.selector || s == this.transport.selector
             || s == this.transportFor.selector || s == this.executorFor.selector || s == this.executeUpdates.selector
             || s == this.executeWithSignature.selector || s == this.updateImplementation.selector
-            || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signer.selector
-            || s == this.signerHash.selector || s == this.authorityHash.selector || s == this.updateNonce.selector
-            || s == this.keyProofHash.selector || s == this.signedUpdateHash.selector
+            || s == this.updateSigners.selector || s == this.migrate.selector || s == this.signers.selector
+            || s == this.checkSigners.selector || s == this.signerHash.selector || s == this.authorityHash.selector
+            || s == this.updateNonce.selector || s == this.keyProofHash.selector || s == this.signedUpdateHash.selector
             || s == this.proxiableUUID.selector;
     }
 }

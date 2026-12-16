@@ -17,9 +17,9 @@ async function check() {
   const successor = new Wallet(toBeHex(0xb0b, 32));
   const other = Wallet.createRandom();
   const key = [ecdsa, successor.address];
-  const nextHash = keccak256(abi.encode(["tuple(address,bytes)"], [key]));
+  const nextHash = keccak256(abi.encode(["tuple(address,bytes)[]"], [[key]]));
   const proof = successor.signingKey.sign(await wallet.keyProofHash(nextHash, 0)).serialized;
-  const replace = concat([wallet.interface.encodeFunctionData("updateSigners", [[key]]), abi.encode(["bytes[]"], [[proof]])]);
+  const replace = wallet.interface.encodeFunctionData("updateSigners", [[key], [proof]]);
   const nonce = await wallet.updateNonce();
   const rotation = wallet.interface.encodeFunctionData("executeUpdates", [nonce, [replace]]);
   const observation = { target: process.argv[3], data: marker.encodeFunctionData("hits") };

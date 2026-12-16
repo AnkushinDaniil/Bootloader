@@ -52,14 +52,22 @@ contract FrameClaims is IFrameValidation {
     }
 
     function validateFrame() external view returns (uint256 scope) {
-        Signer memory active = ITransportAccount(msg.sender).signer();
+        Signer[] memory active = ITransportAccount(msg.sender).signers();
+        require(active.length != 0, InvalidFrame());
         uint256 index = frameHelper.txParam(FrameConstants.CURRENT_FRAME_INDEX);
         _requireFinalSelfCall(index + 1);
-        (address proof, bytes32 key) = frameClaim(active.verifier, active.key);
-        require(proof != address(0) && key != 0, NoFrameVerifier());
-        require(
-            frameHelper.hasClaim(proof, key, frameHelper.txParam(FrameConstants.SIG_HASH)), MissingClaim(proof, key)
-        );
+        uint256 digest = frameHelper.txParam(FrameConstants.SIG_HASH);
+        bytes32[] memory seen = new bytes32[](active.length);
+        for (uint256 i; i < active.length; ++i) {
+            (address proof, bytes32 key) = frameClaim(active[i].verifier, active[i].key);
+            require(proof != address(0) && key != 0, NoFrameVerifier());
+            bytes32 claim = keccak256(abi.encode(proof, key));
+            for (uint256 j; j < i; ++j) {
+                require(seen[j] != claim, InvalidFrame());
+            }
+            seen[i] = claim;
+            require(frameHelper.hasClaim(proof, key, digest), MissingClaim(proof, key));
+        }
         scope = frameHelper.frameParam(FrameConstants.ALLOWED_SCOPE, index);
         require(scope != 0, InvalidFrame());
     }

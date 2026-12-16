@@ -95,7 +95,7 @@ abstract contract AccountSetup is Test {
         marker = new Marker();
         owner = vm.addr(OWNER_KEY);
         other = vm.addr(OTHER_KEY);
-        proxy = issuer.getAddress(_ecdsa(owner));
+        proxy = issuer.getAddress(_list(_ecdsa(owner)));
         account = AccountModular(payable(proxy));
         vm.deal(proxy, 5 ether);
     }
@@ -143,6 +143,16 @@ abstract contract AccountSetup is Test {
         return Signer(ecdsaVerifier, abi.encodePacked(who));
     }
 
+    function _list(Signer memory credential) internal pure returns (Signer[] memory list) {
+        list = new Signer[](1);
+        list[0] = credential;
+    }
+
+    function _proofs(bytes memory raw) internal pure returns (bytes[] memory proofs) {
+        proofs = new bytes[](1);
+        proofs[0] = raw;
+    }
+
     function _target() internal view returns (address) {
         return address(uint160(uint256(vm.load(proxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
     }
@@ -186,12 +196,14 @@ abstract contract AccountSetup is Test {
     }
 
     function _keys(Signer memory next) internal pure returns (bytes memory) {
-        Signer[] memory one = new Signer[](1);
-        one[0] = next;
-        return abi.encodeCall(AccountUpdates.updateSigners, one);
+        return abi.encodeCall(AccountUpdates.updateSigners, (_list(next), _proofs("")));
     }
 
     function _proofDigest(bytes32 state, Signer memory next) internal view returns (bytes32) {
+        return _proofDigest(state, _list(next), 0);
+    }
+
+    function _proofDigest(bytes32 state, Signer[] memory next, uint256 index) internal view returns (bytes32) {
         return _typed(
             proxy,
             keccak256(
@@ -199,7 +211,7 @@ abstract contract AccountSetup is Test {
                     keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)"),
                     state,
                     keccak256(abi.encode(next)),
-                    uint256(0)
+                    index
                 )
             )
         );
@@ -213,7 +225,7 @@ abstract contract AccountSetup is Test {
         Signer memory next = _ecdsa(who);
         bytes[] memory proofs = new bytes[](1);
         proofs[0] = _raw(key, _proofDigest(state, next));
-        return bytes.concat(_keys(next), abi.encode(proofs));
+        return abi.encodeCall(AccountUpdates.updateSigners, (_list(next), proofs));
     }
 
     function _code(address target, bytes memory init) internal pure returns (bytes memory) {
@@ -221,10 +233,9 @@ abstract contract AccountSetup is Test {
     }
 
     function _activate(Signer memory installed) internal pure returns (bytes memory) {
-        return
-            abi.encodeCall(
-                AccountModular.activate, (keccak256(abi.encode(installed)), new AccountModular.Transport[](0))
-            );
+        return abi.encodeCall(
+            AccountModular.activate, (keccak256(abi.encode(_list(installed))), new AccountModular.Transport[](0))
+        );
     }
 
     function _migration(address target, bytes memory initData) internal pure returns (bytes[] memory calls) {
@@ -233,6 +244,14 @@ abstract contract AccountSetup is Test {
     }
 
     function _bootHash(address sender, address route, Signer memory active, uint256 nonce, bytes[] memory calls)
+        internal
+        view
+        returns (bytes32)
+    {
+        return _bootHash(sender, route, _list(active), nonce, calls);
+    }
+
+    function _bootHash(address sender, address route, Signer[] memory active, uint256 nonce, bytes[] memory calls)
         internal
         view
         returns (bytes32)
@@ -257,7 +276,7 @@ abstract contract AccountSetup is Test {
         view
         returns (bytes32)
     {
-        return _bootHash(issuer.getAddress(initial), route, initial, 0, _migration(target, initData));
+        return _bootHash(issuer.getAddress(_list(initial)), route, initial, 0, _migration(target, initData));
     }
 
     function _approval(address route, address target, bytes memory initData) internal view returns (bytes memory) {
@@ -289,7 +308,7 @@ abstract contract AccountSetup is Test {
     }
 
     function _setup(AccountModular.Transport[] memory configs) internal view returns (bytes memory) {
-        return abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_ecdsa(owner))), configs));
+        return abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(_ecdsa(owner)))), configs));
     }
 
     function _installInitial(AccountModular.Transport[] memory configs) internal {
@@ -322,7 +341,7 @@ abstract contract AccountSetup is Test {
 
     function _create(bytes memory initData) private {
         bytes memory approval = _approval(address(this), implementation, initData);
-        assertEq(issuer.createAccount(_ecdsa(owner), _migration(implementation, initData), approval), proxy);
+        assertEq(issuer.createAccount(_list(_ecdsa(owner)), _migration(implementation, initData), approval), proxy);
         assertEq(_target(), implementation);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
@@ -370,10 +389,10 @@ abstract contract AccountSetup is Test {
         bytes memory approval = _approval(address(adapter4337), implementation, setup);
         bytes memory initCode = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, _migration(implementation, setup), approval))
+            abi.encodeCall(FactoryAdapter.createAccount, (_list(initial), _migration(implementation, setup), approval))
         );
         op = _op(proxy, initCode, _mark());
-        bytes32 state = keccak256(abi.encode(implementation, uint256(1), initial));
+        bytes32 state = keccak256(abi.encode(implementation, uint256(1), _list(initial)));
         op.signature = _sig(OWNER_KEY, _executionHash(op, state));
     }
 

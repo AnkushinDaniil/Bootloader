@@ -47,7 +47,7 @@ contract ValidationPersistenceTest is ValidationSetup {
         );
         _receipt(op, false);
         assertEq(_target(), nextImplementation);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
         assertEq(account.updateNonce(), 2);
     }
 
@@ -72,7 +72,7 @@ contract ValidationPersistenceTest is ValidationSetup {
         assertEq(marker.hits(), 0);
         assertEq(_target(), implementation);
         assertEq(account.updateNonce(), 2);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
     }
 
     function testPairedUpdatePersistsOnApplicationRevert() public {
@@ -83,7 +83,7 @@ contract ValidationPersistenceTest is ValidationSetup {
         vm.expectCall(address(marker), fail, 1);
         _receipt(op, false);
         assertEq(account.updateNonce(), 4);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
         assertEq(_target(), nextImplementation);
     }
 
@@ -104,7 +104,7 @@ contract ValidationPersistenceTest is ValidationSetup {
 
     function testInitializerCannotChangeTheAgreedAuthority() public {
         // The nested update has a valid proof for the destination at epoch two.
-        bytes32 state = keccak256(abi.encode(nextImplementation, uint256(2), _ecdsa(owner)));
+        bytes32 state = keccak256(abi.encode(nextImplementation, uint256(2), _list(_ecdsa(owner))));
         bytes memory init = _provenAt(other, OTHER_KEY, state);
         PackedUserOperation memory op = _update(_single(1, _code(nextImplementation, init)), _mark(), OWNER_KEY);
         _aa23(0, abi.encodeWithSelector(AccountAuth.InvalidImplementation.selector));
@@ -277,7 +277,7 @@ contract ValidationIsolationTest is ValidationSetup {
         assertEq(_target(), implementation);
         assertEq(account.authorityHash(), old);
         assertEq(marker.hits(), 0);
-        bytes32 installed = keccak256(abi.encode(nextImplementation, uint256(4), _ecdsa(owner)));
+        bytes32 installed = keccak256(abi.encode(nextImplementation, uint256(4), _list(_ecdsa(owner))));
         second.signature = _sig(OWNER_KEY, _executionHash(second, installed));
         _bundle(first, second);
         assertEq(account.authorityHash(), installed);

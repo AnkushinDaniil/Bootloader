@@ -48,13 +48,14 @@ contract FirstUseCosts is AccountSetup {
             initial = Signer(ecdsaVerifier, abi.encodePacked(owner));
         }
 
-        address sender = issuer.getAddress(initial);
-        bytes memory setup = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), _one(_aa())));
+        address sender = issuer.getAddress(_list(initial));
+        bytes memory setup =
+            abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(initial))), _one(_aa())));
         bytes memory signature = _sign(key, _installationHash(address(adapter4337), initial, implementation, setup));
         assertEq(signature.length, pq ? 5648 : 67);
         bytes memory init = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (initial, _migration(implementation, setup), signature))
+            abi.encodeCall(FactoryAdapter.createAccount, (_list(initial), _migration(implementation, setup), signature))
         );
         vm.deal(sender, 5 ether);
         PackedUserOperation memory op = _op(sender, init, _mark());
@@ -62,7 +63,7 @@ contract FirstUseCosts is AccountSetup {
             op.accountGasLimits = bytes32((uint256(2_000_000) << 128) | 180_000);
             op.preVerificationGas = 250_000;
         }
-        bytes32 state = keccak256(abi.encode(implementation, uint256(1), initial));
+        bytes32 state = keccak256(abi.encode(implementation, uint256(1), _list(initial)));
         op.signature = _sign(key, _executionHash(op, state));
         assertEq(op.signature.length, pq ? 5648 : 67);
         assertEq(sender.code.length, 0);

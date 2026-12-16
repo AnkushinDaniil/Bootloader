@@ -14,7 +14,7 @@ import {FrameSetup} from "./helpers/FrameSetup.sol";
 /// @notice One proxy, one implementation, three transport configurations.
 contract ModularLifecycleTest is FrameSetup {
     function testAddFramesAndRemove4337WithoutChangingImplementation() public {
-        bytes32 expectedSigner = keccak256(abi.encode(_ecdsa(owner)));
+        bytes32 expectedSigner = keccak256(abi.encode(_list(_ecdsa(owner))));
         bytes memory batch = _mark();
         PackedUserOperation memory first = _firstOp();
         assertEq(proxy.code.length, 0);
@@ -75,14 +75,14 @@ contract ModularLifecycleTest is FrameSetup {
     }
 
     function _stage(uint256 epoch, bytes32 expectedSigner, string memory transports) private view {
-        assertEq(address(account), issuer.getAddress(_ecdsa(owner)));
+        assertEq(address(account), issuer.getAddress(_list(_ecdsa(owner))));
         assertEq(_target(), implementation);
         assertEq(account.updateNonce(), epoch);
-        assertEq(keccak256(abi.encode(account.signer())), expectedSigner);
+        assertEq(keccak256(abi.encode(account.signers())), expectedSigner);
         assertEq(account.signerHash(), expectedSigner);
-        assertEq(account.authorityHash(), keccak256(abi.encode(implementation, epoch, _ecdsa(owner))));
-        assertEq(address(account.signer().verifier), address(ecdsaVerifier));
-        assertEq(account.signer().key, abi.encodePacked(owner));
+        assertEq(account.authorityHash(), keccak256(abi.encode(implementation, epoch, _list(_ecdsa(owner)))));
+        assertEq(address(account.signers()[0].verifier), address(ecdsaVerifier));
+        assertEq(account.signers()[0].key, abi.encodePacked(owner));
         console2.log("Available transports", transports);
         console2.log("Proxy", proxy);
         console2.log("Implementation", _target());

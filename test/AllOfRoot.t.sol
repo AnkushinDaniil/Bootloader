@@ -29,7 +29,7 @@ contract AllOfRootTest is AccountSetup {
         bytes[] memory keys = new bytes[](2);
         (keys[0], keys[1]) = (abi.encodePacked(pq.pkSeed, pq.pkRoot), abi.encodePacked(owner));
         initial = Signer(allOf, abi.encode(verifiers, keys));
-        sender = issuer.getAddress(initial);
+        sender = issuer.getAddress(_list(initial));
         taker = address(new PairTaker());
     }
 
@@ -49,14 +49,14 @@ contract AllOfRootTest is AccountSetup {
     }
 
     function _accept(Signer memory next, uint256 nextKey) private view returns (bytes memory) {
-        bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
+        bytes32 state = keccak256(abi.encode(address(core), uint256(0), _list(initial)));
         bytes32 digest = _typed(
             sender,
             keccak256(
                 abi.encode(
                     keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)"),
                     state,
-                    keccak256(abi.encode(next)),
+                    keccak256(abi.encode(_list(next))),
                     uint256(0)
                 )
             )
@@ -71,15 +71,15 @@ contract AllOfRootTest is AccountSetup {
         bytes memory ecdsaOnly = _raw(OWNER_KEY, digest);
 
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, grab, _both(new bytes(5646), ecdsaOnly));
+        issuer.createAccount(_list(initial), grab, _both(new bytes(5646), ecdsaOnly));
 
         bytes[] memory one = new bytes[](1);
         one[0] = ecdsaOnly;
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, grab, _pack(abi.encode(one)));
+        issuer.createAccount(_list(initial), grab, _pack(abi.encode(one)));
         assertEq(sender.code.length, 0);
 
-        issuer.createAccount(initial, grab, _both(LeanSphincsSigner.sign(pq, digest, 0), ecdsaOnly));
+        issuer.createAccount(_list(initial), grab, _both(LeanSphincsSigner.sign(pq, digest, 0), ecdsaOnly));
         assertGt(sender.code.length, 0);
     }
 
@@ -88,14 +88,16 @@ contract AllOfRootTest is AccountSetup {
         for (uint256 chain = 1; chain <= 2; ++chain) {
             uint256 fresh = vm.snapshotState();
             vm.chainId(chain == 1 ? 1 : CHAIN_B);
-            assertEq(issuer.getAddress(initial), sender);
-            bytes[] memory rotation = _only(abi.encodeCall(Bootloader.setSigner, (hot, _accept(hot, OTHER_KEY))));
+            assertEq(issuer.getAddress(_list(initial)), sender);
+            bytes[] memory rotation =
+                _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
             bytes32 digest = _digest(rotation);
             issuer.createAccount(
-                initial, rotation, _both(LeanSphincsSigner.sign(pq, digest, 0), _raw(OWNER_KEY, digest))
+                _list(initial), rotation, _both(LeanSphincsSigner.sign(pq, digest, 0), _raw(OWNER_KEY, digest))
             );
-            assertEq(Bootloader(sender).signer().key, abi.encodePacked(other));
-            vm.revertToState(fresh);
+            assertEq(abi.encode(Bootloader(sender).signers()), abi.encode(_list(hot)));
+            assertEq(Bootloader(sender).updateNonce(), 1);
+            assertTrue(vm.revertToState(fresh));
         }
     }
 }

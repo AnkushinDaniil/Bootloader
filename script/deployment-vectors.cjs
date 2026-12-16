@@ -1,0 +1,64 @@
+// Run from the repository root after forge build. No RPC or private material is needed.
+const { readFileSync } = require("node:fs");
+const {
+  AbiCoder, Interface, Wallet, ZeroHash, concat, encodeRlp, getCreateAddress,
+  getCreate2Address, hexlify, keccak256, toBeArray, toBeHex, zeroPadValue
+} = require("ethers");
+const abi = AbiCoder.defaultAbiCoder();
+const artifact = (name, file = name) => require("../out/" + file + ".sol/" + name + ".json");
+const deployer = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
+const salt = ZeroHash;
+const deploy = (code, from = deployer) => getCreate2Address(from, salt, keccak256(code));
+const child = from => getCreateAddress({ from, nonce: 1 });
+const contract = (name, args = [], file) => deploy(concat([
+  artifact(name, file).bytecode.object, abi.encode(args.map(() => "address"), args)
+]));
+const factory = contract("BootloaderFactory");
+const bootloader = child(factory);
+const boot = new Interface(artifact("Bootloader").abi);
+const entryPoint = "0x433709009B8330FDa32311DF1C2AFA402eD8D009";
+const senderCreator = child(entryPoint);
+const ecdsa = contract("Secp256k1Verifier", [], "Verifiers");
+const sphincs = contract("SphincsVerifier", [], "Verifiers");
+const primitive = child(sphincs);
+const modular = contract("AccountModular");
+const frameCode = readFileSync("test/fixtures/FrameCode.sol", "utf8");
+const yul = name => deploy("0x" + frameCode.match(new RegExp(name + '\\s*=\\s*hex"([0-9a-f]+)"'))[1]);
+const frameHelper = yul("FRAME_HELPER");
+const sphincsProof = yul("LEAN_SPHINCS_PROOF");
+const frameClaims = contract("FrameClaims", [frameHelper, sphincsProof, ecdsa, sphincs]);
+const signers = "tuple(address verifier,bytes key)[]";
+const owner = new Wallet(toBeHex(0xa11ce, 32)).address;
+const initial = [[ecdsa, owner]];
+// Public encoding fixture. No signature is implied by the 36 example bytes.
+const pq = [[sphincs, "0x" + "11".repeat(36)]];
+const hybrid = [...initial, ...pq];
+function predict(list) {
+  const data = boot.encodeFunctionData("initializeBootloader", [list]);
+  const init = concat([artifact("ERC1967Proxy").bytecode.object, abi.encode(["address", "bytes"], [bootloader, data])]);
+  return deploy(init, factory);
+}
+const proxy = predict(initial);
+const signerHash = keccak256(abi.encode([signers], [initial]));
+const state = keccak256(abi.encode(["address", "uint256", signers], [modular, 1, initial]));
+const verify = new Interface(artifact("TransportFrames").abi).encodeFunctionData("verifyFrame", [state]);
+const read = new Interface(artifact("AccountModular").abi).encodeFunctionData("signerHash");
+const n = value => hexlify(toBeArray(value));
+const header = (mode, flags, to, execution, storage) => [n(mode), n(flags), to, [n(execution), n(storage)], "0x"];
+const frames = [
+  [...header(3, 0, "0x00000000000000000000000000000000000081a1", 6000, 0), [concat([zeroPadValue(owner, 32), ZeroHash]), n(65)]],
+  [...header(1, 3, proxy, 90000, 0), verify],
+  [...header(2, 0, proxy, 300000, 500000), read]
+];
+const tx = encodeRlp([n(31337), [], n(1), proxy, frames, [n(2n * 10n ** 18n), n(10n ** 9n)], []]);
+console.log(JSON.stringify({
+  deployer, salt, factory, bootloader, ecdsa, sphincs, primitive, initial, signerHash, proxy,
+  entryPoint, senderCreator, modular,
+  transport4337: contract("Transport4337"), transport7710: contract("Transport7710"),
+  transport1271: contract("Transport1271"), delegationManager: contract("DelegationManager"),
+  transportFrames: contract("TransportFrames", [frameClaims]), frameHelper, sphincsProof, frameClaims,
+  adapter4337: contract("Factory4337", [factory, senderCreator], "FactoryAdapters"),
+  adapterFrames: contract("FactoryFrames", [factory]),
+  frameSigHash: keccak256(concat(["0x06", tx])), sphincsProxy: predict(pq),
+  hybrid, hybridProxy: predict(hybrid), reversedHybridProxy: predict([...hybrid].reverse())
+}, null, 2));

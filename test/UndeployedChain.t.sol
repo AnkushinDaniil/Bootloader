@@ -5,55 +5,43 @@ import {Bootloader} from "../src/Bootloader.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
-contract Thief {
-    function take() external {}
-
-    function drain(address payable to) external {
-        to.transfer(address(this).balance);
-    }
-}
-
 contract UndeployedChainTest is AccountSetup {
     uint256 internal constant CHAIN_B = 8453;
-    address payable internal constant LOOT = payable(address(0x10075));
-
-    Bootloader private boot;
-    address private thief;
 
     function setUp() public override {
         _base();
-        boot = Bootloader(proxy);
-        thief = address(new Thief());
     }
 
-    function _only(bytes memory data) private pure returns (bytes[] memory calls) {
-        calls = new bytes[](1);
-        calls[0] = data;
-    }
-
-    function _rotate(address current, uint256 nonce, uint256 nextKey) private view returns (bytes memory) {
-        Signer memory next = _ecdsa(vm.addr(nextKey));
-        bytes32 state = keccak256(abi.encode(address(core), nonce, _ecdsa(current)));
-        return abi.encodeCall(Bootloader.setSigner, (next, _raw(nextKey, _proofDigest(state, next))));
-    }
-
-    function testRotatedAwayKeyStillTakesOverWhereTheProxyIsNotDeployed() public {
+    function testRotationDoesNotChangeFirstUseAuthorityOnAnUndeployedChain() public {
         uint256 fresh = vm.snapshotState();
-        bytes[] memory rotation = _only(_rotate(owner, 0, OTHER_KEY));
-        issuer.createAccount(
-            _ecdsa(owner), rotation, _sig(OWNER_KEY, _bootHash(proxy, address(this), _ecdsa(owner), 0, rotation))
-        );
-        assertEq(boot.signer().key, abi.encodePacked(other));
+        Signer[] memory initial = _list(_ecdsa(owner));
+        Signer[] memory next = _list(_ecdsa(other));
+        bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
+        bytes[] memory proofs = _proofs(_raw(OTHER_KEY, _proofDigest(state, next, 0)));
+        bytes[] memory rotation = new bytes[](1);
+        rotation[0] = abi.encodeCall(Bootloader.setSigners, (next, proofs));
+        bytes memory approval = _sig(OWNER_KEY, _bootHash(proxy, address(this), initial, 0, rotation));
+        assertEq(issuer.createAccount(initial, rotation, approval), proxy);
+        assertEq(abi.encode(account.signers()), abi.encode(next));
+        assertEq(account.updateNonce(), 1);
 
-        vm.revertToState(fresh);
+        assertTrue(vm.revertToState(fresh));
         vm.chainId(CHAIN_B);
         vm.deal(proxy, 5 ether);
-        bytes[] memory grab = _migration(thief, abi.encodeCall(Thief.take, ()));
-        issuer.createAccount(
-            _ecdsa(owner), grab, _sig(OWNER_KEY, _bootHash(proxy, address(this), _ecdsa(owner), 0, grab))
-        );
-        assertEq(_target(), thief);
-        Thief(proxy).drain(LOOT);
-        assertEq(LOOT.balance, 5 ether);
+        assertEq(issuer.getAddress(initial), proxy);
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        issuer.createAccount(initial, rotation, approval);
+        bytes[] memory calls = _migration(implementation, _activate(initial[0]));
+        bytes32 digest = _bootHash(proxy, address(this), initial, 0, calls);
+        bytes memory wrong = _sig(OTHER_KEY, digest);
+        vm.expectRevert(Bootloader.InvalidSignature.selector);
+        issuer.createAccount(initial, calls, wrong);
+        assertEq(proxy.code.length, 0);
+
+        assertEq(issuer.createAccount(initial, calls, _sig(OWNER_KEY, digest)), proxy);
+        assertEq(_target(), implementation);
+        assertEq(abi.encode(account.signers()), abi.encode(initial));
+        assertEq(account.updateNonce(), 1);
+        assertEq(proxy.balance, 5 ether);
     }
 }

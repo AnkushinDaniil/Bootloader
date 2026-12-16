@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Errors} from "@openzeppelin/contracts/utils/Errors.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
@@ -9,26 +8,26 @@ import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {BaseAccount} from "account-abstraction/core/BaseAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
-import {EcdsaVerifier} from "lean/src/verifiers/EcdsaVerifier.sol";
 import {SimpleBunkerModeAccount} from "bunker/SimpleBunkerModeAccount.sol";
 import {BunkerAccount} from "leekt/BunkerAccount.sol";
 import {Signer} from "../src/auth/Signer.sol";
-import {UPDATE_NONCE_SLOT} from "../src/Constants.sol";
+import {SIGNER_STORAGE} from "../src/Constants.sol";
 import {ACTIVATION_SLOT} from "../src/examples/ExampleConstants.sol";
 import {AccountAuth} from "../src/auth/AccountAuth.sol";
 import {IAccountSigner} from "../src/examples/IAccountSigner.sol";
-import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
 
-/// @dev Only the test knows Lean's boolean verifier ABI. The account bytecode comes from the upstream pin.
-interface ILean {
-    struct Key {
-        address verifier;
-        bytes key;
+/// @dev An initializer with the signer-list selector must see the live list, including any rotation.
+contract ListDestination {
+    address private immutable SELF = address(this);
+    error InvalidList();
+
+    function initialize(Signer[] calldata expected) external {
+        require(msg.sender == address(this) && ERC1967Utils.getImplementation() == SELF);
+        Signer[] storage current;
+        assembly ("memory-safe") { current.slot := SIGNER_STORAGE }
+        require(keccak256(abi.encode(current)) == keccak256(abi.encode(expected)), InvalidList());
     }
-    function initialize(Key[] calldata keys) external;
-    function signers() external view returns (Key[] memory);
-    function execute(address target, uint256 value, bytes calldata data) external;
 }
 
 /// @dev No ERC-165, ERC-1822, shared storage or account-specific postcondition.
@@ -48,7 +47,7 @@ contract IndependentDestination {
     }
 }
 
-/// @dev Shares only the two credential getters. The destination stores the tuple in its own bytes slot.
+/// @dev Shares only the two credential getters. The destination stores the list in its own bytes slot.
 contract ReadableDestination is IAccountSigner, IERC165 {
     bytes private encoded;
     bytes32 public signerHash;
@@ -57,14 +56,14 @@ contract ReadableDestination is IAccountSigner, IERC165 {
         return id == type(IERC165).interfaceId || id == type(IAccountSigner).interfaceId;
     }
 
-    function initialize(Signer calldata key, bytes32 reported) external {
+    function initialize(Signer[] calldata key, bytes32 reported) external {
         require(msg.sender == address(this) && encoded.length == 0);
         encoded = abi.encode(key);
         signerHash = reported;
     }
 
-    function signer() external view returns (Signer memory) {
-        return abi.decode(encoded, (Signer));
+    function signers() external view returns (Signer[] memory) {
+        return abi.decode(encoded, (Signer[]));
     }
 }
 
@@ -74,7 +73,7 @@ contract DestinationsTest is AccountSetup {
 
     function _first(address target, bytes memory setup) private {
         bytes memory approval = _approval(address(this), target, setup);
-        assertEq(issuer.createAccount(_ecdsa(owner), _migration(target, setup), approval), proxy);
+        assertEq(issuer.createAccount(_list(_ecdsa(owner)), _migration(target, setup), approval), proxy);
         assertEq(_target(), target);
     }
 
@@ -91,7 +90,7 @@ contract DestinationsTest is AccountSetup {
         _first(target, setup);
         assertEq(vm.load(proxy, ACTIVATION_SLOT), bytes32(0));
         // Bootloader consumes its signed migration even for a destination that ignores the nonce.
-        assertEq(uint256(vm.load(proxy, UPDATE_NONCE_SLOT)), 1);
+        assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 1);
         assertEq(IndependentDestination(proxy).owner(), other);
         assertTrue(vm.revertToState(snapshot));
         _switch(target, setup);
@@ -104,7 +103,7 @@ contract DestinationsTest is AccountSetup {
         address target = address(new ReadableDestination());
         for (uint256 i; i < 2; ++i) {
             bytes memory bad = abi.encodeCall(
-                ReadableDestination.initialize, (_ecdsa(i == 0 ? other : owner), i == 0 ? expected : bytes32(0))
+                ReadableDestination.initialize, (_list(_ecdsa(i == 0 ? other : owner)), i == 0 ? expected : bytes32(0))
             );
             bytes memory update = _single(1, _code(target, bad));
             bytes memory sig = _sig(OWNER_KEY, account.signedUpdateHash(update, DEADLINE));
@@ -114,11 +113,11 @@ contract DestinationsTest is AccountSetup {
             assertEq(account.updateNonce(), 1);
             assertEq(account.signerHash(), expected);
         }
-        bytes memory setup = abi.encodeCall(ReadableDestination.initialize, (_ecdsa(owner), expected));
+        bytes memory setup = abi.encodeCall(ReadableDestination.initialize, (_list(_ecdsa(owner)), expected));
         _signed(_single(1, _code(target, setup)), OWNER_KEY);
         assertEq(_target(), target);
         assertEq(IAccountSigner(proxy).signerHash(), expected);
-        assertEq(IAccountSigner(proxy).signer().key, abi.encodePacked(owner));
+        assertEq(IAccountSigner(proxy).signers()[0].key, abi.encodePacked(owner));
     }
 
     function testRejectEmptyExternalUpgradeAndRedirectOnBothPaths() public {
@@ -126,7 +125,7 @@ contract DestinationsTest is AccountSetup {
         bytes memory init = abi.encodeCall(IndependentDestination.redirect, nextImplementation);
         bytes memory approval = _approval(address(this), target, init);
         vm.expectRevert(AccountAuth.InvalidImplementation.selector);
-        issuer.createAccount(_ecdsa(owner), _migration(target, init), approval);
+        issuer.createAccount(_list(_ecdsa(owner)), _migration(target, init), approval);
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         for (uint256 i; i < 2; ++i) {
@@ -144,11 +143,11 @@ contract DestinationsTest is AccountSetup {
         bytes memory init = abi.encodeCall(IndependentDestination.initialize, address(0));
         bytes memory approval = _approval(address(this), target, init);
         vm.expectRevert(IndependentDestination.InvalidSetup.selector);
-        issuer.createAccount(_ecdsa(owner), _migration(target, init), approval);
+        issuer.createAccount(_list(_ecdsa(owner)), _migration(target, init), approval);
         assertEq(proxy.code.length, 0);
         _direct(_aa());
         assertTrue(account.supportsInterface(type(IAccountSigner).interfaceId));
-        assertEq(type(IAccountSigner).interfaceId, bytes4(0x3d21c79e));
+        assertEq(type(IAccountSigner).interfaceId, bytes4(0x585b99f7));
         assertFalse(account.supportsInterface(0xffffffff));
         bytes32 before = account.authorityHash();
         PackedUserOperation memory op = _update(_single(1, _code(target, init)), _mark(), OWNER_KEY);
@@ -167,65 +166,30 @@ contract DestinationsTest is AccountSetup {
         assertEq(marker.hits(), 0);
     }
 
-    function _lean() private returns (address target, bytes memory setup, address legacy) {
-        bytes memory code = vm.parseJsonBytes(vm.readFile("test/fixtures/LeanAccount.json"), ".bytecode.object");
-        target = _deployCode(bytes.concat(code, abi.encode(EP)));
-        legacy = address(new EcdsaVerifier());
-        ILean.Key[] memory keys = new ILean.Key[](1);
-        keys[0] = ILean.Key(legacy, abi.encodePacked(owner));
-        setup = abi.encodeCall(ILean.initialize, keys);
-    }
+    function testListInitializerCannotImplicitlyClearSigners() public {
+        address target = address(new ListDestination());
+        bytes memory init = abi.encodeCall(ListDestination.initialize, _list(_ecdsa(owner)));
+        uint256 snapshot = vm.snapshotState();
+        _first(target, init);
+        assertEq(uint256(vm.load(proxy, SIGNER_STORAGE)), 1);
+        assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 1);
+        assertTrue(vm.revertToState(snapshot));
 
-    function _checkLean(address target, address legacy, bytes memory initCode) private {
-        bytes memory action = abi.encodeCall(ILean.execute, (address(marker), 0, abi.encodeCall(marker.mark, ())));
-        PackedUserOperation memory op = _op(proxy, initCode, action);
-        op.signature = _sig(OWNER_KEY, ep.getUserOpHash(op));
-        _receipt(op, true);
-        assertEq(_target(), target);
-        ILean.Key[] memory active = ILean(proxy).signers();
-        assertEq(active.length, 1);
-        assertEq(active[0].verifier, legacy);
-        assertEq(active[0].key, abi.encodePacked(owner));
-        assertEq(marker.lastCaller(), proxy);
-    }
-
-    function testLeanFirstUseValidatesThroughItsOwnEntryPointABI() public {
-        (address target, bytes memory setup, address legacy) = _lean();
-        bytes memory approval = _approval(address(adapter4337), target, setup);
-        bytes memory initCode = abi.encodePacked(
-            address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (_ecdsa(owner), _migration(target, setup), approval))
-        );
-        _checkLean(target, legacy, initCode);
-        _checkLean(target, legacy, "");
-        assertEq(marker.hits(), 2);
-    }
-
-    function testRuntimeToLeanThenFreshLeanUserOp() public {
-        (address target, bytes memory setup, address legacy) = _lean();
-        _switch(target, setup);
-        _checkLean(target, legacy, "");
-        assertEq(ep.getNonce(proxy, 0), 2);
-    }
-
-    function testLeanRejectsNativeVerifierAndOldApplicationRollsBackSwitch() public {
-        (address target, bytes memory setup,) = _lean();
-        ILean.Key[] memory wrong = new ILean.Key[](1);
-        wrong[0] = ILean.Key(address(ecdsaVerifier), abi.encodePacked(owner));
-        bytes memory bad = abi.encodeCall(ILean.initialize, wrong);
-        bytes memory approval = _approval(address(this), target, bad);
-        vm.expectCall(address(ecdsaVerifier), abi.encodeWithSignature("isKey(bytes)", abi.encodePacked(owner)), 1);
-        vm.expectRevert(Errors.FailedCall.selector);
-        issuer.createAccount(_ecdsa(owner), _migration(target, bad), approval);
-        assertEq(proxy.code.length, 0);
         _direct(_aa());
-        PackedUserOperation memory op = _update(_single(1, _code(target, setup)), _mark(), OWNER_KEY);
-        vm.expectPartialRevert(IEntryPoint.FailedOpWithRevert.selector);
-        _handle(op);
+        bytes memory rotation = _proven(other, OTHER_KEY);
+        bytes memory change = _pair(1, rotation, _code(target, init));
+        bytes memory signature = _sig(OWNER_KEY, account.signedUpdateHash(change, DEADLINE));
+        vm.expectRevert(ListDestination.InvalidList.selector);
+        account.executeWithSignature(change, DEADLINE, signature);
         assertEq(_target(), implementation);
         assertEq(account.updateNonce(), 1);
-        assertEq(ep.getNonce(proxy, 0), 0);
-        assertEq(marker.hits(), 0);
+        assertEq(abi.encode(account.signers()), abi.encode(_list(_ecdsa(owner))));
+
+        init = abi.encodeCall(ListDestination.initialize, _list(_ecdsa(other)));
+        _signed(_pair(1, rotation, _code(target, init)), OWNER_KEY);
+        assertEq(_target(), target);
+        assertEq(uint256(vm.load(proxy, SIGNER_STORAGE)), 1);
+        assertEq(uint256(vm.load(proxy, bytes32(uint256(SIGNER_STORAGE) + 1))), 3);
     }
 
     function _yoav(bool first) private {

@@ -49,7 +49,7 @@ contract StaticInstructions {
     }
 }
 
-/// @dev EIP-8141 at ethereum/EIPs 7dbd3287, single ECDSA PROOF, optional DEFAULT,
+/// @dev EIP-8141 at ethereum/EIPs 7dbd3287, ECDSA and optional PQ PROOF, optional DEFAULT,
 /// self VERIFY and one SENDER. No client, multidimensional gas accounting or fee collection.
 abstract contract FrameSetup is AccountSetup {
     using RLP for RLP.Encoder;
@@ -68,6 +68,8 @@ abstract contract FrameSetup is AccountSetup {
         bytes32 authority;
         bytes32 key;
         bytes proof;
+        bytes32 pqClaim;
+        bytes pqProof;
     }
 
     error WrongNonce();
@@ -97,6 +99,11 @@ abstract contract FrameSetup is AccountSetup {
         // The proof frame commits to [claim, length], including the zero message for sig_hash.
         RLP.Encoder memory elided = RLP.encoder().push(abi.encodePacked(req.key, bytes32(0))).push(uint256(65));
         RLP.Encoder memory frames = RLP.encoder().push(_frameHeader(PROOF, 0, SECP, 6_000, 0).push(elided));
+        if (req.pqClaim != 0) {
+            RLP.Encoder memory pq =
+                RLP.encoder().push(abi.encodePacked(req.pqClaim, bytes32(0))).push(uint256(36 + 5646));
+            frames.push(_frameHeader(PROOF, 0, claims.sphincsProof(), 350_000, 0).push(pq));
+        }
         if (req.deploy.length != 0) {
             frames.push(_frameHeader(DEFAULT, 0, address(adapterFrames), 500_000, 1_500_000).push(req.deploy));
         }
@@ -122,12 +129,21 @@ abstract contract FrameSetup is AccountSetup {
         view
         returns (Request memory req)
     {
+        bytes32 state = deploy.length == 0
+            ? account.authorityHash()
+            : keccak256(abi.encode(implementation, uint256(1), _list(_ecdsa(owner))));
+        return _request(deploy, action, key, state);
+    }
+
+    function _request(bytes memory deploy, bytes memory action, uint256 key, bytes32 state)
+        internal
+        view
+        returns (Request memory req)
+    {
         req.nonce = vm.getNonce(proxy);
         req.deploy = deploy;
         req.action = action;
-        req.authority = deploy.length == 0
-            ? account.authorityHash()
-            : keccak256(abi.encode(implementation, uint256(1), _ecdsa(owner)));
+        req.authority = state;
         req.key = bytes32(uint256(uint160(vm.addr(key))));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _frameHash(req));
         req.proof = abi.encodePacked(v - 27, r, s);
@@ -137,7 +153,11 @@ abstract contract FrameSetup is AccountSetup {
         bytes memory setup = _setup(_one(_frames()));
         return abi.encodeCall(
             FactoryAdapter.createAccount,
-            (_ecdsa(owner), _migration(implementation, setup), _approval(address(adapterFrames), implementation, setup))
+            (
+                _list(_ecdsa(owner)),
+                _migration(implementation, setup),
+                _approval(address(adapterFrames), implementation, setup)
+            )
         );
     }
 
@@ -148,14 +168,23 @@ abstract contract FrameSetup is AccountSetup {
         require(req.proof.length == 65);
         model.begin(proxy, _frameHash(req));
         model.proofFrame(SECP, req.key, 0, req.proof);
+        uint256 index = 1;
+        if (req.pqClaim != 0) {
+            require(req.pqProof.length == 36 + 5646);
+            model.proofFrame(claims.sphincsProof(), req.pqClaim, 0, req.pqProof);
+            ++index;
+        } else {
+            require(req.pqProof.length == 0);
+        }
         if (req.deploy.length != 0) {
             vm.prank(FRAME_CALLER, FRAME_CALLER);
             (bool created, bytes memory result) = address(adapterFrames).call(req.deploy);
             require(created && abi.decode(result, (address)) == proxy);
+            ++index;
         }
         require(proxy.code.length != 0);
         model.verifyFrame(APPROVE_BOTH);
-        _verify(req.deploy.length != 0 ? 2 : 1, req.authority);
+        _verify(index, req.authority);
         vm.prank(proxy);
         model.approve(APPROVE_BOTH);
         require(model.senderApproved() && model.payer() == proxy);
@@ -164,7 +193,7 @@ abstract contract FrameSetup is AccountSetup {
         return proxy.call(req.action);
     }
 
-    function _verify(uint256 index, bytes32 authority) private {
+    function _verify(uint256 index, bytes32 authority) internal {
         address helper = claims.frameHelper();
         vm.etch(helper, address(new StaticInstructions(model, index, address(claims))).code);
         vm.startStateDiffRecording();

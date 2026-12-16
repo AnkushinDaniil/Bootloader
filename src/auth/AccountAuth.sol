@@ -3,8 +3,7 @@ pragma solidity ^0.8.28;
 
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
-import {KEY_PROOF_TYPEHASH, UPDATE_NONCE_SLOT} from "../Constants.sol";
+import {KEY_PROOF_TYPEHASH, SIGNER_STORAGE} from "../Constants.sol";
 import {KeyConfig} from "./KeyConfig.sol";
 import {Signer, SignerLib} from "./Signer.sol";
 
@@ -14,18 +13,18 @@ abstract contract AccountAuth is KeyConfig {
     error AlreadyInitialized();
     error InvalidImplementation();
     error InvalidProof(uint256 index);
+    error InvalidProofCount(uint256 expected, uint256 actual);
 
     event SignerUpdated(uint256 indexed nonce, bytes32 indexed signerHash);
 
-    function _nonce() internal pure returns (StorageSlot.Uint256Slot storage) {
-        return StorageSlot.getUint256Slot(UPDATE_NONCE_SLOT);
+    /// @notice Check the proposed list directly on the implementation, without reading a proxy.
+    function checkSigners(Signer[] calldata proposed) external view virtual returns (bytes32) {
+        require(address(this) == SELF, InvalidImplementation());
+        SignerLib.check(proposed);
+        return SIGNER_STORAGE;
     }
 
-    function updateNonce() public view returns (uint256) {
-        return _nonce().value;
-    }
-
-    function _authorityHash(Signer memory current) internal view returns (bytes32) {
+    function _authorityHash(Signer[] memory current) internal view returns (bytes32) {
         return keccak256(abi.encode(ERC1967Utils.getImplementation(), updateNonce(), current));
     }
 
@@ -33,21 +32,35 @@ abstract contract AccountAuth is KeyConfig {
         return _typed(keccak256(abi.encode(KEY_PROOF_TYPEHASH, state, nextSigners, index)));
     }
 
-    /// @dev The current signer authorizes the call. A different signer also proves possession.
-    function _replace(Signer calldata next, bytes memory proof) internal {
+    /// @dev All possession proofs bind the same pre-rotation authority and new ordered list.
+    /// A retained pair, even at a new position, needs an empty proof.
+    function _replace(Signer[] calldata next, bytes[] calldata proofs) internal {
         SignerLib.check(next);
-        Signer memory current = _signer();
+        require(proofs.length == next.length, InvalidProofCount(next.length, proofs.length));
+        Signer[] memory current = _signers();
+        bytes32 state = _authorityHash(current);
         bytes32 nextHash = keccak256(abi.encode(next));
-        if (nextHash == keccak256(abi.encode(current))) {
-            require(proof.length == 0, InvalidProof(0));
-        } else {
-            require(
-                proof.length != 0 && SignerLib.verify(next, _keyProofAt(_authorityHash(current), nextHash, 0), proof),
-                InvalidProof(0)
-            );
+        for (uint256 i; i < next.length; ++i) {
+            bytes calldata proof = proofs[i];
+            if (_retained(current, next[i])) {
+                require(proof.length == 0, InvalidProof(i));
+            } else {
+                require(
+                    proof.length != 0 && SignerLib.verify(next[i], _keyProofAt(state, nextHash, i), proof),
+                    InvalidProof(i)
+                );
+            }
         }
-        _setSigner(next);
-        emit SignerUpdated(++_nonce().value, nextHash);
+        _setSigners(next);
+        emit SignerUpdated(++_layout().updateNonce, nextHash);
+    }
+
+    function _retained(Signer[] memory current, Signer calldata proposed) private pure returns (bool) {
+        bytes32 keyHash = keccak256(proposed.key);
+        for (uint256 i; i < current.length; ++i) {
+            if (current[i].verifier == proposed.verifier && keccak256(current[i].key) == keyHash) return true;
+        }
+        return false;
     }
 
     /// @dev Setup sees the new implementation and the proxy as its caller. An initializer

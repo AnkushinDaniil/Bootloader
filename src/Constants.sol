@@ -2,10 +2,8 @@
 pragma solidity ^0.8.28;
 
 // ERC-7201 namespaces. test/Constants.t.sol recomputes each value from its label.
-// bootloader.storage.KeyConfig
-bytes32 constant KEY_CONFIG_SLOT = 0xf64b49e8b37b9d31bea574c941739d07b6a4455653546cd72ad70a89d15ddb00;
-// bootloader.storage.UpdateNonce
-bytes32 constant UPDATE_NONCE_SLOT = 0x3bc0c8dc13e033c2a3e066a99be3128c60723e4bfbd2388d0413afe16f1ca600;
+// leanaccount.storage.LeanAccount
+bytes32 constant SIGNER_STORAGE = 0x5c08e982f7811d8b28e0836222868ad6f68ac86c2eb628c4952fc30085a29b00;
 
 // CREATE2 and EIP-712
 bytes32 constant ACCOUNT_SALT = bytes32(0);

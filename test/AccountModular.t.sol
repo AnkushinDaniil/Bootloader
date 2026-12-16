@@ -27,7 +27,7 @@ contract CustomTransport is BatchTransport {
     }
 
     function context() external view returns (address, address, bytes32) {
-        return (address(this), msg.sender, keccak256(abi.encode(_signer())));
+        return (address(this), msg.sender, keccak256(abi.encode(_signers())));
     }
 
     function executeAsSelf(bytes32 mode, bytes calldata execution) external onlyDelegateCall {
@@ -43,10 +43,10 @@ contract CustomTransport is BatchTransport {
 abstract contract ModularSetup is FrameSetup {
     function _assertState(uint256 nonce) internal view {
         assertEq(_target(), implementation);
-        assertEq(issuer.getAddress(_ecdsa(owner)), proxy);
+        assertEq(issuer.getAddress(_list(_ecdsa(owner))), proxy);
         assertEq(account.updateNonce(), nonce);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(owner))));
-        assertEq(account.authorityHash(), keccak256(abi.encode(implementation, nonce, _ecdsa(owner))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(owner)))));
+        assertEq(account.authorityHash(), keccak256(abi.encode(implementation, nonce, _list(_ecdsa(owner)))));
     }
 }
 
@@ -208,6 +208,14 @@ contract ModularPermissionsTest is ModularSetup {
         _reject(
             _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
         );
+        config.selectors[1] = account.checkSigners.selector;
+        _reject(
+            _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
+        );
+        config.selectors[1] = account.signers.selector;
+        _reject(
+            _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[1])
+        );
         config.selectors[1] = config.selectors[0];
         _reject(
             _install(config), abi.encodeWithSelector(AccountModular.SelectorUnavailable.selector, config.selectors[0])
@@ -249,7 +257,7 @@ contract ModularPermissionsTest is ModularSetup {
         account.executeWithSignature(change, DEADLINE, stale);
         _signed(_single(2, _install(_aa())), OTHER_KEY);
         assertEq(account.updateNonce(), 3);
-        assertEq(account.signerHash(), keccak256(abi.encode(_ecdsa(other))));
+        assertEq(account.signerHash(), keccak256(abi.encode(_list(_ecdsa(other)))));
         assertEq(_target(), implementation);
     }
 }
@@ -288,16 +296,16 @@ contract ModularValidationTest is ModularSetup {
         AccountModular.Transport[] memory configs = new AccountModular.Transport[](1);
         configs[0] = _aa();
         Signer memory initial = _ecdsa(other);
-        bytes memory init = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(initial)), configs));
+        bytes memory init = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(initial))), configs));
         bytes memory sig = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, init));
-        address second = issuer.createAccount(initial, _migration(implementation, init), sig);
+        address second = issuer.createAccount(_list(initial), _migration(implementation, init), sig);
         AccountModular otherAccount = AccountModular(payable(second));
         assertNotEq(proxy, second);
         _manage(_remove(module4337));
         _assertState(2);
         assertEq(account.executorFor(EP), address(0));
         assertEq(otherAccount.executorFor(EP), module4337);
-        assertEq(otherAccount.signerHash(), keccak256(abi.encode(initial)));
+        assertEq(otherAccount.signerHash(), keccak256(abi.encode(_list(initial))));
         assertEq(otherAccount.updateNonce(), 1);
         vm.deal(second, 5 ether);
         PackedUserOperation memory op = _op(second, "", _mark());
@@ -370,7 +378,7 @@ contract ModularValidationTest is ModularSetup {
         assertEq(ep.getNonce(proxy, 0), 0);
         assertEq(marker.hits(), 0);
 
-        bytes32 installed = keccak256(abi.encode(implementation, uint256(2), _ecdsa(owner)));
+        bytes32 installed = keccak256(abi.encode(implementation, uint256(2), _list(_ecdsa(owner))));
         second.signature = _sig(OWNER_KEY, _executionHash(second, installed));
         _bundle(first, second);
         _assertState(2);
@@ -482,13 +490,13 @@ contract ModularIntegrationTest is ModularSetup {
         bytes memory forged = _setup(configs);
         Signer memory initial = _ecdsa(owner);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, _migration(implementation, forged), sig);
+        issuer.createAccount(_list(initial), _migration(implementation, forged), sig);
         assertEq(proxy.code.length, 0);
         configs[1] = configs[0];
         bytes memory duplicate = _setup(configs);
         sig = _approval(address(this), implementation, duplicate);
         vm.expectRevert(AccountModular.InvalidTransport.selector);
-        issuer.createAccount(initial, _migration(implementation, duplicate), sig);
+        issuer.createAccount(_list(initial), _migration(implementation, duplicate), sig);
         assertEq(proxy.code.length, 0);
         configs[1] = _frames();
         _installInitial(configs);
@@ -525,7 +533,7 @@ contract ModularIntegrationTest is ModularSetup {
         for (uint256 i; i < modules.length; ++i) {
             bytes memory approval = _approval(address(this), modules[i], setup);
             vm.expectRevert();
-            issuer.createAccount(initial, _migration(modules[i], setup), approval);
+            issuer.createAccount(_list(initial), _migration(modules[i], setup), approval);
             assertEq(proxy.code.length, 0);
         }
         _direct();

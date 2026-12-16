@@ -22,7 +22,7 @@ contract PqRootTest is AccountSetup {
         _base();
         root = LeanSphincsSigner.keygen(keccak256("pq root"), 5);
         initial = Signer(sphincsVerifier, abi.encodePacked(root.pkSeed, root.pkRoot));
-        sender = issuer.getAddress(initial);
+        sender = issuer.getAddress(_list(initial));
         taker = address(new Taker());
     }
 
@@ -32,14 +32,14 @@ contract PqRootTest is AccountSetup {
     }
 
     function _accept(Signer memory next, uint256 nextKey) private view returns (bytes memory) {
-        bytes32 state = keccak256(abi.encode(address(core), uint256(0), initial));
+        bytes32 state = keccak256(abi.encode(address(core), uint256(0), _list(initial)));
         bytes32 digest = _typed(
             sender,
             keccak256(
                 abi.encode(
                     keccak256("AcceptKey(bytes32 state,bytes32 nextSigners,uint256 index)"),
                     state,
-                    keccak256(abi.encode(next)),
+                    keccak256(abi.encode(_list(next))),
                     uint256(0)
                 )
             )
@@ -54,27 +54,31 @@ contract PqRootTest is AccountSetup {
     function testLeakedHotKeyCannotTakeUndeployedChainWhenRootIsPq() public {
         uint256 fresh = vm.snapshotState();
         Signer memory hot = _ecdsa(other);
-        bytes[] memory rotation = _only(abi.encodeCall(Bootloader.setSigner, (hot, _accept(hot, OTHER_KEY))));
-        issuer.createAccount(initial, rotation, _byRoot(rotation));
-        assertEq(Bootloader(sender).signer().key, abi.encodePacked(other));
+        bytes[] memory rotation =
+            _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
+        issuer.createAccount(_list(initial), rotation, _byRoot(rotation));
+        assertEq(abi.encode(Bootloader(sender).signers()), abi.encode(_list(hot)));
+        assertEq(Bootloader(sender).updateNonce(), 1);
 
-        vm.revertToState(fresh);
+        assertTrue(vm.revertToState(fresh));
         vm.chainId(CHAIN_B);
         bytes[] memory grab = _migration(taker, abi.encodeCall(Taker.take, ()));
         bytes memory byHot = _sig(OTHER_KEY, _bootHash(sender, address(this), initial, 0, grab));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(initial, grab, byHot);
+        issuer.createAccount(_list(initial), grab, byHot);
         assertEq(sender.code.length, 0);
 
-        issuer.createAccount(initial, grab, _byRoot(grab));
+        issuer.createAccount(_list(initial), grab, _byRoot(grab));
         assertGt(sender.code.length, 0);
     }
 
     function testPqRootStillOpensEachNewChainItself() public {
         vm.chainId(CHAIN_B);
         Signer memory hot = _ecdsa(other);
-        bytes[] memory rotation = _only(abi.encodeCall(Bootloader.setSigner, (hot, _accept(hot, OTHER_KEY))));
-        issuer.createAccount(initial, rotation, _byRoot(rotation));
-        assertEq(Bootloader(sender).signer().key, abi.encodePacked(other));
+        bytes[] memory rotation =
+            _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
+        issuer.createAccount(_list(initial), rotation, _byRoot(rotation));
+        assertEq(abi.encode(Bootloader(sender).signers()), abi.encode(_list(hot)));
+        assertEq(Bootloader(sender).updateNonce(), 1);
     }
 }

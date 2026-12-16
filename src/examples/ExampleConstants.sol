@@ -22,7 +22,7 @@ bytes4 constant INVALID_SIGNATURE = 0xffffffff;
 
 // ERC-7710 and ERC-7579 single calls
 uint256 constant SINGLE_HEADER_SIZE = 20 + 32;
-uint256 constant DELEGATION_HEADER_SIZE = 20 + 4 + 32 + 32 + 2;
+uint256 constant DELEGATION_HEADER_SIZE = 20 + 4 + 32 + 32;
 bytes32 constant SINGLE_DEFAULT = bytes32(0);
 bytes32 constant SINGLE_TRY = bytes32(bytes2(0x0001));
 bytes32 constant DELEGATION_TYPEHASH = keccak256(

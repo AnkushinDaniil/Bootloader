@@ -22,8 +22,8 @@ abstract contract Transport is SignerAuth {
         return ITransportAccount(address(this));
     }
 
-    function _signer() internal view override returns (Signer memory) {
-        return _account().signer();
+    function _signers() internal view override returns (Signer[] memory) {
+        return _account().signers();
     }
 
     function _apply(bytes calldata execution) internal {
