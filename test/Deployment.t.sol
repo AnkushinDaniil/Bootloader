@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {LeanSphincsSigner as PQ} from "lean/test/utils/LeanSphincsSigner.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
@@ -24,36 +25,35 @@ contract DeploymentTest is AccountSetup {
 
     function testDeterministicDeploymentVectors() public view {
         // Independently computed with ethers for src/examples/vectors.json.
-        assertEq(address(issuer), 0xA1DcE04c611C69365FA93d7eAC3acfe82A1328E8);
-        assertEq(implementation, 0x9AFD1B1e3897790cFd3c83C5E221bdA6957614E7);
-        assertEq(address(adapter4337), 0x25027934A51423aC638a591b46A03B40A9Ae7179);
-        assertEq(address(adapterFrames), 0xC2f66a78C0F12Fdda77ff7C36eFBBF0E473815a8);
-        assertEq(module4337, 0x27aBbf3447f0B74c111dA943C0995Cc252cA1a3A);
+        assertEq(address(issuer), 0x0CB2B5E42045CBce0f5618BD744472cFF02E7cB0);
+        assertEq(implementation, 0x839415DA08509B18431469258B3f3D19996bfCa4);
+        assertEq(address(adapter4337), 0xc1AB403d60DbE6a1c3dAb716d235b512a2542E8E);
+        assertEq(address(adapterFrames), 0xB2F085F40840f1f9d868bE5eBD1726F41a51DF90);
+        assertEq(module4337, 0x0e06Bc01CD98Ac3247deD803bb1de3196B5df770);
         assertEq(module7710, 0x5766Ca2C9993E739c8D6d54e586125E83B76A76e);
-        assertEq(moduleFrames, 0x8E41a0e3A4038B5b03C57300b6c1BecfF2C57d67);
-        assertEq(address(claims), 0x9c49331b1c3F7A71080dBcbBf054e1010C734A7f);
-        assertEq(address(core), 0x2a98f8e01A3703E4b37df0882811c315FE4372ee);
-        assertEq(address(ecdsaVerifier), 0x2d2ABc8a36110D6fF80C1574143A31350F831e73);
-        assertEq(address(sphincsVerifier), 0xc926c2a8ca99dC037e3664e25018b3E6fe7c5A13);
-        assertEq(proxy, 0x2d0bC8F59a68c08da3420CC3cD20ca4D19810071);
+        assertEq(moduleFrames, 0xC5205bFb6c343ef14B07fBF0e2ede1FeEda95D7d);
+        assertEq(address(claims), 0xa0132a1365B4EA579b33940e3B1fD89e0fcc9ec6);
+        assertEq(address(core), 0x6cA9F754cce4ABB86c568eb284Ad5b408fAb2867);
+        assertEq(address(ecdsaVerifier), 0x4A08faFE55e9Db51c0e27e03A2E514a21018649d);
+        assertEq(address(sphincsVerifier), 0x9264a5A7C2BE6E1619CD8c8cA69408f38a24df2D);
+        assertEq(proxy, 0x3f21F059aD952682A013037D32a5d6c784384646);
         Signer memory pq =
             Signer(sphincsVerifier, hex"111111111111111111111111111111111111111111111111111111111111111111111111");
-        assertEq(issuer.getAddress(_list(pq), 0), 0xB070aF17B5102d142748D7ABbea190B557e7C33f);
+        assertEq(issuer.getAddress(_list(pq), 0), 0x9dDa0a6D3c4a7b30E0886F3e347aBD5AdC81555b);
         Signer[] memory hybrid = new Signer[](2);
         hybrid[0] = _ecdsa(owner);
         hybrid[1] = pq;
-        assertEq(issuer.getAddress(hybrid, 0), 0x681C7fEe3dd36692D3ed888963cd635F0C488cf2);
+        assertEq(issuer.getAddress(hybrid, 0), 0x8Ba5385D77Da9A46dFB09C7A4506b69c8A62eFfB);
         (hybrid[0], hybrid[1]) = (hybrid[1], hybrid[0]);
-        assertEq(issuer.getAddress(hybrid, 0), 0x892D5014F78e4f750d8cBF0542005481f5a7Be20);
+        assertEq(issuer.getAddress(hybrid, 0), 0xb5E2F1B90C032cd55Bed47eFcDf1fd260020eA9F);
     }
 
     function testSaltNonceDeploysDistinctAccountsAtUpdateNonceZero() public {
         Signer[] memory initial = _list(_ecdsa(owner));
-        bytes memory init = bytes.concat(
-            vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"),
-            abi.encode(address(core), abi.encodeCall(Bootloader.initializeBootloader, initial))
-        );
-        address otherNonce = vm.computeCreate2Address(bytes32(uint256(7)), keccak256(init), address(issuer));
+        bytes memory init =
+            bytes.concat(vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"), abi.encode(address(core), bytes("")));
+        address otherNonce =
+            vm.computeCreate2Address(keccak256(abi.encode(initial, uint256(7))), keccak256(init), address(issuer));
         assertEq(issuer.getAddress(initial, 7), otherNonce);
         assertNotEq(otherNonce, proxy);
         assertEq(issuer.create(initial, 7), otherNonce);
@@ -74,13 +74,16 @@ contract DeploymentTest is AccountSetup {
         assertEq(AccountModular(payable(predicted)).updateNonce(), 1);
     }
 
-    function testCreate2InputsAreExactlyProxyCoreAndInitialList() public {
+    function testCreate2UsesConstantProxyCodeAndCommittedSalt() public {
         Signer memory initial = _ecdsa(owner);
-        bytes memory init = bytes.concat(
-            vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"),
-            abi.encode(address(core), abi.encodeCall(Bootloader.initializeBootloader, _list(initial)))
+        bytes memory init =
+            bytes.concat(vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"), abi.encode(address(core), bytes("")));
+        assertEq(
+            proxy,
+            vm.computeCreate2Address(
+                keccak256(abi.encode(_list(initial), uint256(0))), keccak256(init), address(issuer)
+            )
         );
-        assertEq(proxy, vm.computeCreate2Address(0, keccak256(init), address(issuer)));
         assertNotEq(proxy, issuer.getAddress(_list(_ecdsa(other)), 0));
         assertNotEq(proxy, issuer.getAddress(_list(Signer(sphincsVerifier, abi.encodePacked(owner))), 0));
         vm.etch(address(ecdsaVerifier), "");
@@ -101,7 +104,7 @@ contract DeploymentTest is AccountSetup {
         bytes memory signature = _approval(address(adapter), target, setup);
         bytes[] memory calls = _migration(target, setup);
         bytes[3] memory expected = [
-            abi.encodeCall(Bootloader.initializeBootloader, _list(initial)),
+            abi.encodeCall(Bootloader.initializeProxy, (_list(initial), 0)),
             abi.encodeCall(Bootloader.execute, (OPDATA, _bootData(address(adapter), calls, signature))),
             calls[0]
         ];
@@ -129,6 +132,85 @@ contract DeploymentTest is AccountSetup {
         }
         assertEq(creations, 1);
         assertEq(bootCalls, expected.length);
+    }
+
+    function _rejectList(Signer[] memory list, bytes memory reason) private {
+        bytes[] memory calls = new bytes[](0);
+        vm.expectRevert(reason);
+        issuer.getAddress(list, 7);
+        vm.expectRevert(reason);
+        issuer.create(list, 7);
+        vm.expectRevert(reason);
+        issuer.createAccount(list, 7, calls, "");
+        vm.expectRevert(reason);
+        issuer.createAndMigrateWithSig(list, 7, implementation, "", DEADLINE, "");
+        vm.expectRevert(reason);
+        issuer.createAndMigrateWithClaim(list, 7, implementation, "", DEADLINE);
+        vm.prank(address(ep.senderCreator()));
+        vm.expectRevert(reason);
+        adapter4337.createAccount(list, 7, calls, "");
+        vm.prank(FRAME_CALLER);
+        vm.expectRevert(reason);
+        adapterFrames.createAccount(list, 7, calls, "");
+    }
+
+    function testAllListTakingDeploymentPathsRejectSameInvalidPolicies() public {
+        _rejectList(new Signer[](0), abi.encodeWithSelector(SignerLib.NoSigners.selector));
+        _rejectList(_list(Signer(ecdsaVerifier, "")), abi.encodeWithSelector(SignerLib.EmptyKey.selector));
+        Signer[] memory list = new Signer[](2);
+        list[0] = _ecdsa(owner);
+        list[1] = _ecdsa(owner);
+        _rejectList(list, abi.encodeWithSelector(SignerLib.DuplicateSigner.selector, ecdsaVerifier, list[0].key));
+        vm.etch(address(ecdsaVerifier), "");
+        _rejectList(list, abi.encodeWithSelector(SignerLib.NotAVerifier.selector, ecdsaVerifier));
+    }
+
+    function testBothAdaptersUseNonceSevenEthersAddressAndActualIssuer() public {
+        Signer[] memory initial = _list(_ecdsa(owner));
+        address predicted = 0xa9719984f9da49f33da6F4fE053C9DF1380A3638;
+        assertEq(issuer.getAddress(initial, 7), predicted);
+        for (uint256 i; i < 2; ++i) {
+            uint256 snap = vm.snapshotState();
+            FactoryAdapter adapter = i == 0 ? FactoryAdapter(adapterFrames) : FactoryAdapter(adapter4337);
+            assertEq(address(adapter.factory()), address(issuer));
+            bytes[] memory calls = _migration(implementation, _setup(_one(i == 0 ? _frames() : _aa())));
+            bytes memory sig = _sig(OWNER_KEY, _bootHash(predicted, address(adapter), initial, 0, calls));
+            vm.prank(i == 0 ? FRAME_CALLER : address(ep.senderCreator()));
+            assertEq(adapter.createAccount(initial, 7, calls, sig), predicted);
+            assertEq(AccountModular(payable(predicted)).updateNonce(), 1);
+            assertTrue(vm.revertToState(snap));
+        }
+    }
+
+    function testAdaptersAcceptNonzeroHybridDeploymentInEitherKeyOrder() public {
+        PQ.Key memory pq = PQ.keygen(keccak256("adapter hybrid"), 5);
+        Signer[] memory initial = new Signer[](2);
+        initial[0] = _ecdsa(owner);
+        initial[1] = Signer(sphincsVerifier, abi.encodePacked(pq.pkSeed, pq.pkRoot));
+        bytes32 proxyHash =
+            keccak256(bytes.concat(vm.getCode("ERC1967Proxy.sol:ERC1967Proxy"), abi.encode(address(core), bytes(""))));
+        for (uint256 i; i < 2; ++i) {
+            bytes32 salt = keccak256(abi.encode(initial, uint256(42)));
+            address predicted = vm.computeCreate2Address(salt, proxyHash, address(issuer));
+            assertEq(issuer.getAddress(initial, 42), predicted);
+            for (uint256 j; j < 2; ++j) {
+                uint256 snap = vm.snapshotState();
+                FactoryAdapter adapter = j == 0 ? FactoryAdapter(adapterFrames) : FactoryAdapter(adapter4337);
+                bytes memory init = abi.encodeCall(
+                    AccountModular.activate, (keccak256(abi.encode(initial)), _one(j == 0 ? _frames() : _aa()))
+                );
+                bytes[] memory calls = _migration(implementation, init);
+                bytes32 digest = _bootHash(predicted, address(adapter), initial, 0, calls);
+                bytes memory a = _sig(OWNER_KEY, digest);
+                bytes memory b = _pack(PQ.sign(pq, digest, 0));
+                bytes memory sig = i == 0 ? bytes.concat(a, b) : bytes.concat(b, a);
+                vm.prank(j == 0 ? FRAME_CALLER : address(ep.senderCreator()));
+                assertEq(adapter.createAccount(initial, 42, calls, sig), predicted);
+                assertEq(abi.encode(AccountModular(payable(predicted)).signers()), abi.encode(initial));
+                assertTrue(vm.revertToState(snap));
+            }
+            (initial[0], initial[1]) = (initial[1], initial[0]);
+        }
     }
 
     function testAdaptersAreRestrictedAndCannotSubstituteForEachOther() public {
@@ -186,7 +268,7 @@ contract DeploymentTest is AccountSetup {
     }
 
     function testMissingWrongOrRevertingSetupRollsBackCreation() public {
-        _rejectSetup(implementation, "", Bootloader.InvalidSetup.selector);
+        _rejectSetup(implementation, "", AccountAuth.InvalidImplementation.selector);
         _rejectSetup(implementation, _activate(_ecdsa(other)), AccountUpdates.InvalidSetup.selector);
         _rejectSetup(address(core), _activate(_ecdsa(owner)), AccountAuth.InvalidImplementation.selector);
         _rejectSetup(implementation, _keys(_ecdsa(owner)), AccountUpdates.Unauthorized.selector);
@@ -199,7 +281,7 @@ contract DeploymentTest is AccountSetup {
         bytes memory initData = _activate(initial);
         bytes memory approval = _approval(address(this), implementation, initData);
         vm.expectRevert(Bootloader.Unauthorized.selector);
-        core.initializeBootloader(_list(initial));
+        core.initializeProxy(_list(initial), 0);
         vm.expectRevert(Bootloader.Unauthorized.selector);
         core.setSigners(_list(initial), _proofs(""));
         vm.expectRevert(Bootloader.Unauthorized.selector);

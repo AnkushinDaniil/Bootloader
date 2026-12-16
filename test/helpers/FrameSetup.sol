@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {VmSafe} from "forge-std/Vm.sol";
 import {RLP} from "@openzeppelin/contracts/utils/RLP.sol";
 import {FrameModel, Secp256k1VerifierModel} from "./FrameModel.sol";
-import {FrameConstants as Frames} from "../../src/examples/ExampleConstants.sol";
+import {FrameConstants as Frames} from "../../src/frames/Frames.sol";
 import {TransportFrames} from "../../src/examples/transports/frames/TransportFrames.sol";
 import {FactoryAdapter} from "../../src/examples/transports/FactoryAdapters.sol";
 import {AccountSetup} from "./AccountSetup.sol";
@@ -30,16 +30,20 @@ contract StaticInstructions {
             require(arg == MODEL.allowedScope() && arg != 0);
             return "";
         }
-        require(msg.sender == VALIDATOR && address(this) != MODEL.sender());
+        // Bootloader reads the helper directly in VERIFY, SENDER and relayed installations.
+        if (VALIDATOR != address(0)) require(msg.sender == VALIDATOR && address(this) != MODEL.sender());
         if (op == Frames.TXPARAM) {
             if (arg == Frames.SIG_HASH) return abi.encode(MODEL.sigHash());
             if (arg == Frames.FRAME_COUNT) return abi.encode(INDEX + 2);
-            if (arg == Frames.CURRENT_FRAME_INDEX) return abi.encode(INDEX);
+            if (arg == Frames.CURRENT_FRAME_INDEX) {
+                return abi.encode(VALIDATOR == address(0) && MODEL.senderApproved() ? INDEX + 1 : INDEX);
+            }
         }
         if (op == Frames.FRAMEPARAM) {
             uint256 index = uint256(bytes32(data[33:65]));
             if (index == INDEX + 1 && arg == Frames.RESOLVED_TARGET) return abi.encode(MODEL.sender());
             if (index == INDEX + 1 && arg == Frames.MODE) return abi.encode(Frames.SENDER);
+            if (index == INDEX && arg == Frames.MODE) return abi.encode(uint256(1));
             if (index == INDEX && arg == Frames.ALLOWED_SCOPE) return abi.encode(MODEL.allowedScope());
         }
         if (op == Frames.HASCLAIM) {
@@ -197,9 +201,13 @@ abstract contract FrameSetup is AccountSetup {
     function _verify(uint256 index, bytes32 authority) internal {
         address helper = claims.frameHelper();
         vm.etch(helper, address(new StaticInstructions(model, index, address(claims))).code);
+        _staticVerify(proxy, helper, abi.encodeCall(TransportFrames.verifyFrame, authority));
+    }
+
+    function _staticVerify(address sender, address helper, bytes memory verification) internal {
         vm.startStateDiffRecording();
         vm.prank(FRAME_CALLER, FRAME_CALLER);
-        (bool ok, bytes memory reason) = proxy.staticcall(abi.encodeCall(TransportFrames.verifyFrame, authority));
+        (bool ok, bytes memory reason) = sender.staticcall(verification);
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         require(ok, VerificationFailed(reason));
         bytes32 approve = keccak256(abi.encodePacked(Frames.APPROVE, APPROVE_BOTH));

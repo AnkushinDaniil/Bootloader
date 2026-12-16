@@ -38,23 +38,3 @@ bytes32 constant EXECUTION_TYPEHASH = keccak256("Execution(bytes32 state,bytes32
 // execute selector, mode, bytes offset and bytes length precede abi.encode(Call[]).
 uint256 constant EXECUTION_DATA_OFFSET = 4 + 3 * 32;
 bytes32 constant ATOMIC_BATCH_MODE = bytes32(bytes1(0x01));
-
-// EIP-8141 at 7dbd3287. Helper tags are one byte and parameter IDs are full words.
-library FrameConstants {
-    address internal constant ENTRY_POINT = address(0xaa);
-    address internal constant SECP256K1_VERIFIER = address(0x81a1);
-
-    uint8 internal constant TXPARAM = 0x01;
-    uint8 internal constant FRAMEPARAM = 0x02;
-    uint8 internal constant HASCLAIM = 0x03;
-    uint8 internal constant APPROVE = 0x04;
-
-    uint256 internal constant SIG_HASH = 0x08;
-    uint256 internal constant FRAME_COUNT = 0x09;
-    uint256 internal constant CURRENT_FRAME_INDEX = 0x0a;
-
-    uint256 internal constant RESOLVED_TARGET = 0x00;
-    uint256 internal constant MODE = 0x02;
-    uint256 internal constant ALLOWED_SCOPE = 0x06;
-    uint256 internal constant SENDER = 0x02;
-}

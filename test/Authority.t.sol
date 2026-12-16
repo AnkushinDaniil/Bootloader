@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Bootloader} from "../src/Bootloader.sol";
+import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
 import {AccountUpdates} from "../src/examples/AccountUpdates.sol";
 import {FactoryAdapter} from "../src/examples/transports/FactoryAdapters.sol";
@@ -21,7 +22,7 @@ contract SharedAuthorityTest is AccountSetup {
         bytes memory proof = _raw(OWNER_KEY, _proofDigest(state, next));
         bytes memory setup = abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(next))), _one(_aa())));
         bytes[] memory calls = new bytes[](2);
-        calls[0] = abi.encodeCall(Bootloader.setSigners, (_list(next), _proofs(proof)));
+        calls[0] = abi.encodeCall(IPortableAccount.setSigners, (_list(next), _proofs(proof)));
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, setup));
         bytes memory approval = _sig(OTHER_KEY, _bootHash(proxy, address(adapter4337), initial, 0, calls));
         bytes memory initCode = abi.encodePacked(

@@ -5,7 +5,6 @@ import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC18
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
-import {ERC165Checker} from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {IAccountSigner} from "./IAccountSigner.sol";
 import {ACTIVATION_SLOT} from "./ExampleConstants.sol";
@@ -45,7 +44,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
 
     receive() external payable {}
 
-    function proxiableUUID() external view returns (bytes32) {
+    function proxiableUUID() external view virtual returns (bytes32) {
         require(address(this) == SELF, Unauthorized());
         return ERC1967Utils.IMPLEMENTATION_SLOT;
     }
@@ -86,21 +85,7 @@ abstract contract AccountUpdates is AccountAuth, IERC1822Proxiable, IERC165, IAc
     function _upgrade(address next, bytes memory initData, bytes calldata raw) private {
         // The external dispatcher or _runUpdates has already checked the selector.
         require(keccak256(raw[4:]) == keccak256(abi.encode(next, initData)), InvalidUpdates());
-        // An account advertising the signer profile must carry the complete ordered list.
-        // Other targets define their own authority through an explicit, signed initializer.
-        bool compatible = ERC165Checker.supportsInterface(next, type(IAccountSigner).interfaceId);
-        require(compatible || initData.length >= 4, InvalidImplementation());
-        bytes32 expected = compatible ? signerHash() : bytes32(0);
-        uint256 epoch = ++_layout().updateNonce;
-        _installImplementation(next, initData);
-        require(updateNonce() == epoch, InvalidImplementation());
-        if (compatible) {
-            IAccountSigner wallet = IAccountSigner(address(this));
-            require(
-                wallet.signerHash() == expected && keccak256(abi.encode(wallet.signers())) == expected,
-                InvalidImplementation()
-            );
-        }
+        uint256 epoch = _installImplementation(next, initData);
         emit ImplementationUpdated(epoch, next, keccak256(initData));
     }
 

@@ -3,12 +3,10 @@ pragma solidity ^0.8.28;
 
 import {LeanSphincsSigner} from "lean/test/utils/LeanSphincsSigner.sol";
 import {Bootloader} from "../src/Bootloader.sol";
+import {IPortableAccount} from "../src/IPortableAccount.sol";
 import {Signer} from "../src/auth/Signer.sol";
 import {AccountSetup} from "./helpers/AccountSetup.sol";
-
-contract Taker {
-    function take() external {}
-}
+import {PortableDestination} from "./helpers/PortableDestination.sol";
 
 contract PqRootTest is AccountSetup {
     uint256 internal constant CHAIN_B = 8453;
@@ -23,7 +21,7 @@ contract PqRootTest is AccountSetup {
         root = LeanSphincsSigner.keygen(keccak256("pq root"), 5);
         initial = Signer(sphincsVerifier, abi.encodePacked(root.pkSeed, root.pkRoot));
         sender = issuer.getAddress(_list(initial), 0);
-        taker = address(new Taker());
+        taker = address(new PortableDestination(0));
     }
 
     function _only(bytes memory data) private pure returns (bytes[] memory calls) {
@@ -55,14 +53,14 @@ contract PqRootTest is AccountSetup {
         uint256 fresh = vm.snapshotState();
         Signer memory hot = _ecdsa(other);
         bytes[] memory rotation =
-            _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
+            _only(abi.encodeCall(IPortableAccount.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
         issuer.createAccount(_list(initial), 0, rotation, _byRoot(rotation));
         assertEq(abi.encode(Bootloader(sender).signers()), abi.encode(_list(hot)));
         assertEq(Bootloader(sender).updateNonce(), 1);
 
         assertTrue(vm.revertToState(fresh));
         vm.chainId(CHAIN_B);
-        bytes[] memory grab = _migration(taker, abi.encodeCall(Taker.take, ()));
+        bytes[] memory grab = _migration(taker, abi.encodeCall(PortableDestination.setup, ()));
         bytes memory byHot = _sig(OTHER_KEY, _bootHash(sender, address(this), initial, 0, grab));
         vm.expectRevert(Bootloader.InvalidSignature.selector);
         issuer.createAccount(_list(initial), 0, grab, byHot);
@@ -76,7 +74,7 @@ contract PqRootTest is AccountSetup {
         vm.chainId(CHAIN_B);
         Signer memory hot = _ecdsa(other);
         bytes[] memory rotation =
-            _only(abi.encodeCall(Bootloader.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
+            _only(abi.encodeCall(IPortableAccount.setSigners, (_list(hot), _proofs(_accept(hot, OTHER_KEY)))));
         issuer.createAccount(_list(initial), 0, rotation, _byRoot(rotation));
         assertEq(abi.encode(Bootloader(sender).signers()), abi.encode(_list(hot)));
         assertEq(Bootloader(sender).updateNonce(), 1);

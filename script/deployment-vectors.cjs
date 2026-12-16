@@ -22,6 +22,8 @@ const ecdsa = contract("Secp256k1Verifier", [], "Verifiers");
 const sphincs = contract("SphincsVerifier", [], "Verifiers");
 const primitive = child(sphincs);
 const modular = contract("AccountModular");
+const transport4337 = contract("Transport4337");
+const delegate7702 = contract("Account7702", [transport4337]);
 // The external singleton uses MetaMask's published salt and initcode, not the local zero salt.
 const { transactions } = require("../lib/delegation-framework/broadcast/DeployDelegationFramework.s.sol/1/run-latest.json");
 const { transaction: { to, input } } = transactions.find(t => t.contractName === "DelegationManager");
@@ -37,13 +39,33 @@ const initial = [[ecdsa, owner]];
 // Public encoding fixture. No signature is implied by the 36 example bytes.
 const pq = [[sphincs, "0x" + "11".repeat(36)]];
 const hybrid = [...initial, ...pq];
-// The factory's CREATE2 salt is the caller's uint256 account nonce. These vectors use nonce 0.
-function predict(list, nonce = 0) {
-  const data = boot.encodeFunctionData("initializeBootloader", [list]);
-  const init = concat([artifact("ERC1967Proxy").bytecode.object, abi.encode(["address", "bytes"], [bootloader, data])]);
-  return deploy(init, factory, zeroPadValue(toBeHex(nonce), 32));
-}
+// Only the issuer creates proxies. All deployment paths have the same constant initCode.
+const proxyHash = keccak256(concat([
+  artifact("ERC1967Proxy").bytecode.object, abi.encode(["address", "bytes"], [bootloader, "0x"])
+]));
+const accountSalt = (list, deploymentNonce) =>
+  keccak256(abi.encode([signers, "uint256"], [list, deploymentNonce]));
+const predict = (list, deploymentNonce = 0) =>
+  getCreate2Address(factory, accountSalt(list, deploymentNonce), proxyHash);
 const proxy = predict(initial);
+const deadline = 2n ** 48n - 1n;
+const migrationHash = TypedDataEncoder.hash(
+  { name: "Bootloader", version: "1", chainId: 31337, verifyingContract: proxy },
+  { Migrate: [
+    { name: "bootloader", type: "address" }, { name: "implementation", type: "address" },
+    { name: "initData", type: "bytes" }, { name: "deadline", type: "uint256" }
+  ] },
+  { bootloader, implementation: modular, initData: new Interface(artifact("AccountModular").abi)
+    .encodeFunctionData("activate", [keccak256(abi.encode([signers], [initial])), []]), deadline }
+);
+const sponsoredSetupHash = TypedDataEncoder.hash(
+  { name: "LeanAccount", version: "1", chainId: 31337, verifyingContract: owner },
+  {
+    Initialize4337: [{ name: "implementation", type: "address" }, { name: "signers", type: "Signer[]" }],
+    Signer: [{ name: "verifier", type: "address" }, { name: "key", type: "bytes" }]
+  },
+  { implementation: delegate7702, signers: hybrid.map(([verifier, key]) => ({ verifier, key })) }
+);
 const signerHash = keccak256(abi.encode([signers], [initial]));
 const state = keccak256(abi.encode(["address", "uint256", signers], [modular, 1, initial]));
 // Independent ERC-7821 relay vector after installation. Retain the signer and authorize two calls.
@@ -60,9 +82,9 @@ const updateDigest = TypedDataEncoder.hash(
     ]
   },
   {
-    state, route: owner, updates: [boot.encodeFunctionData("setSigners", [initial, ["0x"]])],
+    state, route: owner, updates: [boot.encodeFunctionData("setSigners((address,bytes)[],bytes[])", [initial, ["0x"]])],
     calls: [{ target: owner, value: 1, data: "0x" }, { target: owner, value: 2, data: "0x1234" }],
-    deadline: 2n ** 48n - 1n
+    deadline
   }
 );
 const verify = new Interface(artifact("TransportFrames").abi).encodeFunctionData("verifyFrame", [state]);
@@ -77,12 +99,13 @@ const frames = [
 const tx = encodeRlp([n(31337), [], n(1), proxy, frames, [n(2n * 10n ** 18n), n(10n ** 9n)], []]);
 console.log(JSON.stringify({
   deployer, salt, factory, bootloader, ecdsa, sphincs, primitive, initial, signerHash, proxy,
-  entryPoint, senderCreator, modular, updateDigest,
-  transport4337: contract("Transport4337"), transport7710: contract("Transport7710"),
+  proxyHash, initialSalt: accountSalt(initial, 0), proxyNonce7: predict(initial, 7),
+  entryPoint, senderCreator, modular, migrationHash, updateDigest, delegate7702, sponsoredSetupHash,
+  transport4337, transport7710: contract("Transport7710"),
   transport1271: contract("Transport1271"), delegationManager,
   transportFrames: contract("TransportFrames", [frameClaims]), frameHelper, sphincsProof, frameClaims,
   adapter4337: contract("Factory4337", [factory, senderCreator], "FactoryAdapters"),
   adapterFrames: contract("FactoryFrames", [factory]),
   frameSigHash: keccak256(concat(["0x06", tx])), sphincsProxy: predict(pq),
-  hybrid, hybridProxy: predict(hybrid), reversedHybridProxy: predict([...hybrid].reverse())
+  hybrid, hybridProxy: predict(hybrid), hybridNonce42: predict(hybrid, 42), reversedHybridProxy: predict([...hybrid].reverse())
 }, null, 2));

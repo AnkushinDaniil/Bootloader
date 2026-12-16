@@ -3,7 +3,6 @@ pragma solidity ^0.8.28;
 
 import {IAccount, PackedUserOperation} from "account-abstraction/interfaces/IAccount.sol";
 import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
-import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {TransientSlot} from "@openzeppelin/contracts/utils/TransientSlot.sol";
 import {
     ENTRY_POINT_V09,
@@ -91,14 +90,14 @@ contract Transport4337 is BatchTransport, IAccount {
         // Bind the capability to the implementation that will actually receive EntryPoint's call.
         PENDING_CALLER_SLOT.asAddress().tstore(msg.sender);
         PENDING_EXECUTION_SLOT.asBytes32()
-            .tstore(keccak256(abi.encode(ERC1967Utils.getImplementation(), SELF, hash, keccak256(op.callData))));
+            .tstore(keccak256(abi.encode(_account().implementation(), SELF, hash, keccak256(op.callData))));
         return 0;
     }
 
     function _authorizeExecution() internal view override {
         require(msg.sender == ENTRY_POINT_V09, Unauthorized());
         bytes32 hash = entryPoint().getCurrentUserOpHash();
-        bytes32 expected = keccak256(abi.encode(ERC1967Utils.getImplementation(), SELF, hash, keccak256(msg.data)));
+        bytes32 expected = keccak256(abi.encode(_account().implementation(), SELF, hash, keccak256(msg.data)));
         require(hash != 0 && PENDING_EXECUTION_SLOT.asBytes32().tload() == expected, Unauthorized());
     }
 
@@ -106,4 +105,15 @@ contract Transport4337 is BatchTransport, IAccount {
         PENDING_EXECUTION_SLOT.asBytes32().tstore(0);
         PENDING_CALLER_SLOT.asAddress().tstore(address(0));
     }
+}
+
+uint256 constant ERC4337_SELECTOR_COUNT = 4;
+
+/// @dev The wallet encoder and EIP-7702 initializer must agree on the full initial route.
+function erc4337Selectors() pure returns (bytes4[] memory selectors) {
+    selectors = new bytes4[](ERC4337_SELECTOR_COUNT);
+    selectors[0] = Transport4337.validateUserOp.selector;
+    selectors[1] = Transport4337.entryPoint.selector;
+    selectors[2] = Transport4337.executionHash.selector;
+    selectors[3] = Transport4337.validationUpdateHash.selector;
 }
