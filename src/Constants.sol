@@ -5,8 +5,7 @@ pragma solidity ^0.8.28;
 // leanaccount.storage.LeanAccount
 bytes32 constant SIGNER_STORAGE = 0x5c08e982f7811d8b28e0836222868ad6f68ac86c2eb628c4952fc30085a29b00;
 
-// CREATE2 and EIP-712
-bytes32 constant ACCOUNT_SALT = bytes32(0);
+// EIP-712
 bytes2 constant EIP712_PREFIX = 0x1901;
 bytes32 constant DOMAIN_TYPEHASH =
     keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");

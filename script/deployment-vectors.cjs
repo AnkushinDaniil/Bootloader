@@ -8,7 +8,7 @@ const abi = AbiCoder.defaultAbiCoder();
 const artifact = (name, file = name) => require("../out/" + file + ".sol/" + name + ".json");
 const deployer = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
 const salt = ZeroHash;
-const deploy = (code, from = deployer) => getCreate2Address(from, salt, keccak256(code));
+const deploy = (code, from = deployer, s = salt) => getCreate2Address(from, s, keccak256(code));
 const child = from => getCreateAddress({ from, nonce: 1 });
 const contract = (name, args = [], file) => deploy(concat([
   artifact(name, file).bytecode.object, abi.encode(args.map(() => "address"), args)
@@ -33,10 +33,11 @@ const initial = [[ecdsa, owner]];
 // Public encoding fixture. No signature is implied by the 36 example bytes.
 const pq = [[sphincs, "0x" + "11".repeat(36)]];
 const hybrid = [...initial, ...pq];
-function predict(list) {
+// The factory's CREATE2 salt is the caller's uint256 account nonce. These vectors use nonce 0.
+function predict(list, nonce = 0) {
   const data = boot.encodeFunctionData("initializeBootloader", [list]);
   const init = concat([artifact("ERC1967Proxy").bytecode.object, abi.encode(["address", "bytes"], [bootloader, data])]);
-  return deploy(init, factory);
+  return deploy(init, factory, zeroPadValue(toBeHex(nonce), 32));
 }
 const proxy = predict(initial);
 const signerHash = keccak256(abi.encode([signers], [initial]));

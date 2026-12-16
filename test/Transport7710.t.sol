@@ -93,7 +93,7 @@ contract Transport7710Test is AccountSetup {
         assertEq(EP.code.length, 0);
         assertEq(address(manager), 0x0F5b1D21C1cc7e23E7013E2BFEc54ceC8869D7D8);
         assertEq(module7710, 0xdBf1F2fA419b7d2ef7bF73e195b77f302fe32263);
-        assertEq(proxy, issuer.getAddress(_list(_ecdsa(owner))));
+        assertEq(proxy, issuer.getAddress(_list(_ecdsa(owner)), 0));
         assertEq(DelegationManager.redeemDelegations.selector, bytes4(0xcef6d209));
         assertEq(Transport7710.executeFromExecutor.selector, FROM_EXECUTOR);
         assertEq(account.executorFor(address(manager)), module7710);
@@ -366,7 +366,7 @@ contract Transport7710Test is AccountSetup {
         bytes memory init =
             abi.encodeCall(AccountModular.activate, (keccak256(abi.encode(_list(initial))), _one(_delegation())));
         bytes memory sig = _sig(OTHER_KEY, _installationHash(address(this), initial, implementation, init));
-        address second = issuer.createAccount(_list(initial), _migration(implementation, init), sig);
+        address second = issuer.createAccount(_list(initial), 0, _migration(implementation, init), sig);
         AccountModular wallet = AccountModular(payable(second));
 
         // Align authority hashes so the explicit account field is the only difference between permissions.

@@ -95,7 +95,7 @@ abstract contract AccountSetup is Test {
         marker = new Marker();
         owner = vm.addr(OWNER_KEY);
         other = vm.addr(OTHER_KEY);
-        proxy = issuer.getAddress(_list(_ecdsa(owner)));
+        proxy = issuer.getAddress(_list(_ecdsa(owner)), 0);
         account = AccountModular(payable(proxy));
         vm.deal(proxy, 5 ether);
     }
@@ -276,7 +276,7 @@ abstract contract AccountSetup is Test {
         view
         returns (bytes32)
     {
-        return _bootHash(issuer.getAddress(_list(initial)), route, initial, 0, _migration(target, initData));
+        return _bootHash(issuer.getAddress(_list(initial), 0), route, initial, 0, _migration(target, initData));
     }
 
     function _approval(address route, address target, bytes memory initData) internal view returns (bytes memory) {
@@ -341,7 +341,7 @@ abstract contract AccountSetup is Test {
 
     function _create(bytes memory initData) private {
         bytes memory approval = _approval(address(this), implementation, initData);
-        assertEq(issuer.createAccount(_list(_ecdsa(owner)), _migration(implementation, initData), approval), proxy);
+        assertEq(issuer.createAccount(_list(_ecdsa(owner)), 0, _migration(implementation, initData), approval), proxy);
         assertEq(_target(), implementation);
         assertEq(account.initialAuthority(), account.authorityHash());
     }
@@ -389,7 +389,9 @@ abstract contract AccountSetup is Test {
         bytes memory approval = _approval(address(adapter4337), implementation, setup);
         bytes memory initCode = abi.encodePacked(
             address(adapter4337),
-            abi.encodeCall(FactoryAdapter.createAccount, (_list(initial), _migration(implementation, setup), approval))
+            abi.encodeCall(
+                FactoryAdapter.createAccount, (_list(initial), 0, _migration(implementation, setup), approval)
+            )
         );
         op = _op(proxy, initCode, _mark());
         bytes32 state = keccak256(abi.encode(implementation, uint256(1), _list(initial)));

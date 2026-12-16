@@ -75,7 +75,7 @@ contract ModularLifecycleTest is FrameSetup {
     }
 
     function _stage(uint256 epoch, bytes32 expectedSigner, string memory transports) private view {
-        assertEq(address(account), issuer.getAddress(_list(_ecdsa(owner))));
+        assertEq(address(account), issuer.getAddress(_list(_ecdsa(owner)), 0));
         assertEq(_target(), implementation);
         assertEq(account.updateNonce(), epoch);
         assertEq(keccak256(abi.encode(account.signers())), expectedSigner);

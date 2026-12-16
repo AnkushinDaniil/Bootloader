@@ -22,7 +22,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes32 digest = _installationHash(address(this), initial, implementation, setup);
         bytes memory raw = _customSignature(initial.key, digest);
         vm.startStateDiffRecording();
-        address deployed = issuer.createAccount(_list(initial), _migration(implementation, setup), _pack(raw));
+        address deployed = issuer.createAccount(_list(initial), 0, _migration(implementation, setup), _pack(raw));
         VmSafe.AccountAccess[] memory trace = vm.stopAndReturnStateDiff();
         uint256 calls;
         for (uint256 i; i < trace.length; ++i) {
@@ -33,7 +33,7 @@ contract SignerInstallationTest is AccountSetup {
             ++calls;
         }
         assertEq(calls, 1);
-        assertEq(deployed, issuer.getAddress(_list(initial)));
+        assertEq(deployed, issuer.getAddress(_list(initial), 0));
         Signer memory actual = AccountModular(payable(deployed)).signers()[0];
         assertEq(address(actual.verifier), address(initial.verifier));
         assertEq(actual.key, initial.key);
@@ -45,7 +45,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes memory setup = _activate(custom);
         bytes32 digest = _installationHash(address(this), custom, implementation, setup);
         address second = issuer.createAccount(
-            _list(custom), _migration(implementation, setup), _pack(_customSignature(custom.key, digest))
+            _list(custom), 0, _migration(implementation, setup), _pack(_customSignature(custom.key, digest))
         );
         assertNotEq(second, proxy);
         AccountModular customAccount = AccountModular(payable(second));
@@ -67,11 +67,11 @@ contract SignerInstallationTest is AccountSetup {
         for (uint256 i; i < 6; ++i) {
             _invalidResponse(address(ecdsaVerifier), i);
             vm.expectRevert(Bootloader.InvalidSignature.selector);
-            issuer.createAccount(_list(initial), _migration(implementation, initData), approval);
+            issuer.createAccount(_list(initial), 0, _migration(implementation, initData), approval);
             assertEq(proxy.code.length, 0);
             vm.clearMockedCalls();
         }
-        assertEq(issuer.createAccount(_list(initial), _migration(implementation, initData), approval), proxy);
+        assertEq(issuer.createAccount(_list(initial), 0, _migration(implementation, initData), approval), proxy);
     }
 
     function _invalidResponse(address verifier, uint256 index) private {
@@ -108,7 +108,7 @@ contract SignerInstallationTest is AccountSetup {
         account.executeWithSignature(change, DEADLINE, approval);
         assertEq(account.signerHash(), nextHash);
         assertEq(account.updateNonce(), 2);
-        assertEq(issuer.getAddress(_list(_ecdsa(owner))), proxy);
+        assertEq(issuer.getAddress(_list(_ecdsa(owner)), 0), proxy);
         vm.expectRevert(AccountUpdates.InvalidSignature.selector);
         account.executeWithSignature(change, DEADLINE, approval);
     }
@@ -127,18 +127,18 @@ contract SignerInstallationTest is AccountSetup {
     function _invalid(Signer memory initial, bytes memory reason) private {
         if (initial.key.length == 0 || address(initial.verifier).code.length == 0) {
             vm.expectRevert(reason);
-            issuer.getAddress(_list(initial));
+            issuer.getAddress(_list(initial), 0);
             vm.expectRevert(reason);
-            issuer.create(_list(initial));
+            issuer.create(_list(initial), 0);
             vm.expectRevert(reason);
-            issuer.createAccount(_list(initial), new bytes[](0), "");
+            issuer.createAccount(_list(initial), 0, new bytes[](0), "");
             return;
         }
-        address predicted = issuer.getAddress(_list(initial));
+        address predicted = issuer.getAddress(_list(initial), 0);
         bytes memory setup = _activate(initial);
         bytes memory approval = _sig(OWNER_KEY, _installationHash(address(this), initial, implementation, setup));
         vm.expectRevert(reason);
-        issuer.createAccount(_list(initial), _migration(implementation, setup), approval);
+        issuer.createAccount(_list(initial), 0, _migration(implementation, setup), approval);
         assertEq(predicted.code.length, 0);
     }
 
@@ -147,7 +147,7 @@ contract SignerInstallationTest is AccountSetup {
         bytes memory setup = _activate(initial);
         bytes memory sig = _approval(address(this), implementation, setup);
         vm.expectRevert(Bootloader.InvalidSignature.selector);
-        issuer.createAccount(_list(initial), _migration(implementation, setup), bytes.concat(sig, sig));
+        issuer.createAccount(_list(initial), 0, _migration(implementation, setup), bytes.concat(sig, sig));
         assertEq(proxy.code.length, 0);
     }
 
@@ -177,10 +177,10 @@ contract SignerInstallationTest is AccountSetup {
         calls[0] = abi.encodeCall(Bootloader.setSigners, (_list(_ecdsa(owner)), _proofs("")));
         calls[1] = abi.encodeCall(Bootloader.migrate, (implementation, _setup(_one(_aa()))));
         bytes memory approval =
-            _sig(OTHER_KEY, _bootHash(issuer.getAddress(_list(initial)), address(this), initial, 0, calls));
+            _sig(OTHER_KEY, _bootHash(issuer.getAddress(_list(initial), 0), address(this), initial, 0, calls));
         vm.expectRevert(abi.encodeWithSelector(AccountAuth.InvalidProof.selector, 0));
-        issuer.createAccount(_list(initial), calls, approval);
-        address predicted = issuer.getAddress(_list(initial));
+        issuer.createAccount(_list(initial), 0, calls, approval);
+        address predicted = issuer.getAddress(_list(initial), 0);
         assertEq(predicted.code.length, 0);
         assertEq(vm.getNonce(predicted), 0);
     }
